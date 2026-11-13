@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -88,7 +89,7 @@ class _RootShellState extends State<RootShell> {
                     padding: EdgeInsets.only(top: statusTop),
                     child: Column(
                       children: [
-                        const AccountStatusBar(),
+                        const AccountStatusBar(showIdentity: false),
                         Expanded(
                           child: Stack(
                             children: [
@@ -147,9 +148,10 @@ class _FloatingNav extends StatelessWidget {
     final r = R.of(context);
     final bottom = MediaQuery.viewPaddingOf(context).bottom;
     final barH = r.isCompact ? 64.0 : 70.0;
+    final gap = math.max(4.0, bottom + (r.isCompact ? 10 : 14) - 15);
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(r.pageGutter, 0, r.pageGutter, bottom + (r.isCompact ? 10 : 14)),
+      padding: EdgeInsets.fromLTRB(r.pageGutter, 0, r.pageGutter, gap),
       child: Center(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: r.isTablet ? 420 : 400),

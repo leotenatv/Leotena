@@ -12,7 +12,9 @@ import '../theme/responsive.dart';
 /// Navbar identity: the device id an admin uses to unlock, plus a live
 /// subscription clock once premium is active.
 class AccountStatusBar extends StatefulWidget {
-  const AccountStatusBar({super.key});
+  /// Phones show the device id on the Mtumiaji tab instead.
+  final bool showIdentity;
+  const AccountStatusBar({super.key, this.showIdentity = true});
 
   @override
   State<AccountStatusBar> createState() => _AccountStatusBarState();
@@ -77,12 +79,15 @@ class _AccountStatusBarState extends State<AccountStatusBar> {
             action: (ending || !wide) ? null : const _ExtendButton(stretch: false),
           )
         : null;
+    final showIdentity = widget.showIdentity;
+    if (!showIdentity && clock == null && !expired && !ending) return const SizedBox.shrink();
 
     return Padding(
       padding: EdgeInsets.fromLTRB(r.pageGutter, 10, r.pageGutter, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (showIdentity || clock != null)
           DecoratedBox(
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.94),
@@ -96,7 +101,7 @@ class _AccountStatusBarState extends State<AccountStatusBar> {
                   ? Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(child: identity),
+                        if (showIdentity) Expanded(child: identity) else const Spacer(),
                         if (clock != null) ...[
                           const SizedBox(width: 16),
                           clock,
@@ -106,17 +111,15 @@ class _AccountStatusBarState extends State<AccountStatusBar> {
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        identity,
-                        if (clock != null) ...[
-                          const SizedBox(height: 10),
-                          clock,
-                        ],
+                        if (showIdentity) identity,
+                        if (showIdentity && clock != null) const SizedBox(height: 10),
+                        if (clock != null) clock,
                       ],
                     ),
             ),
           ),
           if (expired || ending) ...[
-            const SizedBox(height: 8),
+            if (showIdentity || clock != null) const SizedBox(height: 8),
             _ExpiryBanner(expired: expired, wide: wide),
           ],
         ],

@@ -171,7 +171,7 @@ class ChannelWideCard extends StatelessWidget {
   }
 }
 
-/// Portrait channel poster — same width/height ratio as [MoviePosterCard].
+/// Portrait channel poster, 180×240 by default.
 class ChannelPosterCard extends StatelessWidget {
   final Channel channel;
   final VoidCallback onTap;
@@ -182,7 +182,7 @@ class ChannelPosterCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final r = R.of(context);
     final w = width ?? r.channelPosterWidth;
-    final posterHeight = w * 1.45 + 70;
+    final posterHeight = r.channelPosterHeight * w / r.channelPosterWidth;
     return GestureDetector(
       onTap: onTap,
       child: SizedBox(

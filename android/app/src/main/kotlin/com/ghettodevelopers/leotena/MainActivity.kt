@@ -6,7 +6,6 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.WindowManager
 import android.webkit.WebView
 import com.ghettodevelopers.leotena.player.PlaybackPreferences
 import com.ghettodevelopers.leotena.player.TvExoPlayerFactory
@@ -25,7 +24,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        enableScreenshotBlocking()
         // Warm WebView engine so gateway failover starts faster.
         Handler(Looper.getMainLooper()).post {
             try {
