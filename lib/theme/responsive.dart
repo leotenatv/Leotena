@@ -59,6 +59,9 @@ class R {
 
   double get posterWidth => isCompact ? 138.0 : (isTablet ? 188.0 : 168.0);
   double get posterRowHeight => posterWidth * 1.45 + 42;
+  /// Channel posters are 55px narrower and 70px taller than movie posters.
+  double get channelPosterWidth => posterWidth - 55;
+  double get channelPosterRowHeight => channelPosterWidth * 1.45 + 112;
 
   double get channelCardWidth => isCompact ? 200.0 : (isTablet ? 260.0 : 240.0);
   double get channelCardHeight => channelCardWidth * 1.25;

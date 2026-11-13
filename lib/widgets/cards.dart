@@ -181,8 +181,8 @@ class ChannelPosterCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final r = R.of(context);
-    final w = width ?? r.posterWidth;
-    final posterHeight = w * 1.45;
+    final w = width ?? r.channelPosterWidth;
+    final posterHeight = w * 1.45 + 70;
     return GestureDetector(
       onTap: onTap,
       child: SizedBox(

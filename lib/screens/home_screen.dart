@@ -323,7 +323,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _freeChannelsRow(R r, List<Channel> items) {
     return SizedBox(
-      height: r.posterRowHeight,
+      height: r.channelPosterRowHeight,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: EdgeInsets.symmetric(horizontal: r.pageGutter),
@@ -364,7 +364,7 @@ class _HomeScreenState extends State<HomeScreen> {
         SizedBox(height: r.sectionGap),
         SectionHeader(title, onAction: () {}),
         SizedBox(
-          height: r.posterRowHeight,
+          height: r.channelPosterRowHeight,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: EdgeInsets.symmetric(horizontal: r.pageGutter),

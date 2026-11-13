@@ -130,7 +130,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       await NativeAndroidPlayer.open(
         source: src,
         audioLanguage: _lang,
-        defaultQuality: _quality,
+        defaultQuality: 'Auto',
         videoZoomMode: _zoomMode,
       );
     } catch (_) {

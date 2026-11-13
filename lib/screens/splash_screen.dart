@@ -1,8 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_backdrop.dart';
+import '../desktop/tv_layout.dart';
 import 'app_gate.dart';
 
 /// Animated splash: scaling logo, pulsing dots, fade to Home. Also where the
@@ -33,6 +36,14 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
   }
 
   Future<void> _boot() async {
+    await TvLayout.detect();
+    if (TvLayout.active) {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    }
+    if (!mounted) return;
     setState(() => _failed = false);
     final state = context.read<AppState>();
     final minDelay = Future<void>.delayed(const Duration(milliseconds: 2400));
@@ -46,7 +57,12 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
       ));
       return;
     }
-    if (state.contentError != null) {
+    // Windows and television stay on the desktop shimmer and retry.
+    // Phone still shows retry.
+    final desktopLike = (!kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.windows) ||
+        TvLayout.active;
+    if (state.contentError != null && !desktopLike) {
       setState(() => _failed = true);
       return;
     }
