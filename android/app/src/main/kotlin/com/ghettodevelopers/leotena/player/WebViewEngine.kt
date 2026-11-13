@@ -7,6 +7,7 @@ import android.util.Log
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.ghettodevelopers.leotena.domain.model.PlaybackState
+import com.ghettodevelopers.leotena.safeUrlForLogs
 import com.ghettodevelopers.leotena.domain.model.StreamQuality
 import com.ghettodevelopers.leotena.domain.model.StreamSession
 
@@ -80,7 +81,7 @@ class WebViewEngine(
         val headers = buildLoadHeaders(streamSession, preferredAudioLanguage)
         val isExternalWebPage = shouldUseWebView(url)
 
-        Log.d(TAG, "initialize url=${url.take(60)} audio=$preferredAudioLanguage " +
+        Log.d(TAG, "initialize url=${safeUrlForLogs(url)} audio=$preferredAudioLanguage " +
             "Accept-Language=${headers["Accept-Language"]}")
 
         try {
@@ -116,7 +117,7 @@ class WebViewEngine(
                         error: android.webkit.WebResourceError?,
                     ) {
                         if (request?.isForMainFrame == true) {
-                            Log.e(TAG, "main frame error: ${error?.description} url=${request.url}")
+                            Log.e(TAG, "main frame error: ${error?.description} url=${safeUrlForLogs(request.url.toString())}")
                         }
                     }
 
@@ -128,7 +129,7 @@ class WebViewEngine(
                         if (request?.isForMainFrame == true) {
                             Log.w(
                                 TAG,
-                                "HTTP ${errorResponse?.statusCode} url=${request.url}",
+                                "HTTP ${errorResponse?.statusCode} url=${safeUrlForLogs(request.url.toString())}",
                             )
                         }
                     }

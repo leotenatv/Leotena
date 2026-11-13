@@ -32,7 +32,7 @@ class NativeAndroidPlayer {
       ChannelDrm.none => 'NONE',
     };
 
-    final headers = playbackHttpHeaders(url);
+    final headers = mergePlaybackHeaders(url);
     final zoom = videoZoomMode.trim().isEmpty ? 'contain' : videoZoomMode.trim();
 
     await _channel.invokeMethod<void>('open', <String, dynamic>{

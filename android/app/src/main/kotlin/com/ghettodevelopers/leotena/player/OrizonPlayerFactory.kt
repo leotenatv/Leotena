@@ -3,6 +3,7 @@ package com.ghettodevelopers.leotena.player
 import android.content.Context
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -20,8 +21,11 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.ghettodevelopers.leotena.domain.model.DrmType
+import com.ghettodevelopers.leotena.safeUrlForLogs
 import com.ghettodevelopers.leotena.domain.model.StreamSession
 import org.json.JSONArray
 import org.json.JSONObject
@@ -48,24 +52,35 @@ class OrizonPlayerFactory(private val context: Context) {
             .setBackBuffer(BACK_BUFFER_MS, false)
             .build()
 
-        val maxVideoHeight = preferences.maxVideoHeight()
+        val maxVideoHeight = preferences.maxVideoHeight().let { height ->
+            if (height == Int.MAX_VALUE) 1080 else height
+        }
         val trackSelector = DefaultTrackSelector(context)
         trackSelector.parameters = trackSelector.buildUponParameters()
             .setPreferredAudioLanguage(preferredAudioLanguage.ifBlank { "sw" })
             .setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight)
             .setForceHighestSupportedBitrate(false)
+            .setAllowVideoNonSeamlessAdaptiveness(false)
+            .setAllowAudioMixedSampleRateAdaptiveness(false)
             .setTunnelingEnabled(false)
             .build()
 
         val renderersFactory = DefaultRenderersFactory(context).apply {
             setEnableDecoderFallback(true)
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            // AudioTrack playback params resample even at 1x and scratch the sound.
+            setEnableAudioTrackPlaybackParams(false)
         }
+
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(2_000_000)
+            .build()
 
         return ExoPlayer.Builder(context)
             .setRenderersFactory(renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            .setBandwidthMeter(bandwidthMeter)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(10_000)
@@ -74,6 +89,14 @@ class OrizonPlayerFactory(private val context: Context) {
             .apply {
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
                 repeatMode = Player.REPEAT_MODE_OFF
+                volume = 1f
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(),
+                    /* handleAudioFocus = */ true,
+                )
                 playWhenReady = true
             }
     }
@@ -85,7 +108,10 @@ class OrizonPlayerFactory(private val context: Context) {
         if (format == Format.GATEWAY) {
             throw IllegalArgumentException("Gateway URL must use WebView")
         }
-        Log.i(TAG, "play format=$format url=${url.take(160)}")
+        Log.i(TAG, "play format=$format url=${safeUrlForLogs(url)}")
+        if (format == Format.HLS) {
+            HlsPlaylistStitcher.reset()
+        }
         val headers = buildHeaders(session)
         val dataSource = OrizonStreamClient.dataSourceFactory(headers)
         val mediaItem = buildMediaItem(session, format, headers)
@@ -142,6 +168,31 @@ class OrizonPlayerFactory(private val context: Context) {
 
     enum class Format { DASH, HLS, PROGRESSIVE, GATEWAY }
 
+    /**
+     * Extension is the format. A `.m3u8` body is `#EXTM3U`, so a later DASH or
+     * progressive attempt parses it as XML or a media file and stops playback.
+     */
+    fun lockedFormat(url: String): Format? {
+        val path = url.trim().substringBefore('?').substringBefore('#')
+        return when {
+            path.endsWith(".m3u8", ignoreCase = true) ||
+                path.endsWith(".m3u", ignoreCase = true) -> Format.HLS
+            path.endsWith(".mpd", ignoreCase = true) -> Format.DASH
+            path.endsWith(".mp4", ignoreCase = true) ||
+                path.endsWith(".m4v", ignoreCase = true) ||
+                path.endsWith(".webm", ignoreCase = true) ||
+                path.endsWith(".mkv", ignoreCase = true) ||
+                path.endsWith(".ts", ignoreCase = true) -> Format.PROGRESSIVE
+            else -> null
+        }
+    }
+
+    /** Live bridges often publish a new media sequence. That is a restart, not a broken stream. */
+    fun isHlsPlaylistReset(error: Throwable): Boolean {
+        return generateSequence(error) { it.cause }
+            .any { it.javaClass.simpleName == "PlaylistResetException" }
+    }
+
     private fun mediaSourceFactory(
         format: Format,
         dataSource: HttpDataSource.Factory,
@@ -153,7 +204,7 @@ class OrizonPlayerFactory(private val context: Context) {
                 .setLoadErrorHandlingPolicy(retries)
             Format.HLS -> HlsMediaSource.Factory(dataSource)
                 .setAllowChunklessPreparation(true)
-                .setLoadErrorHandlingPolicy(retries)
+                .setLoadErrorHandlingPolicy(HlsLiveLoadErrorPolicy())
             Format.PROGRESSIVE -> ProgressiveMediaSource.Factory(dataSource)
                 .setLoadErrorHandlingPolicy(retries)
             Format.GATEWAY -> throw IllegalArgumentException("Gateway URL must use WebView")
@@ -180,6 +231,7 @@ class OrizonPlayerFactory(private val context: Context) {
                     .setTargetOffsetMs(HLS_LIVE_TARGET_OFFSET_MS)
                     .setMinOffsetMs(HLS_LIVE_MIN_OFFSET_MS)
                     .setMaxOffsetMs(HLS_LIVE_MAX_OFFSET_MS)
+                    .setMinPlaybackSpeed(HLS_LIVE_MIN_PLAYBACK_SPEED)
                     .setMaxPlaybackSpeed(HLS_LIVE_MAX_PLAYBACK_SPEED)
                     .build(),
             )
@@ -288,16 +340,33 @@ class OrizonPlayerFactory(private val context: Context) {
 
     companion object {
         private const val TAG = "OrizonPlayerFactory"
-        // Lean buffers → faster first frame; still enough headroom for flaky mobile nets.
-        private const val MIN_BUFFER_MS = 6_000
-        private const val MAX_BUFFER_MS = 28_000
-        private const val BUFFER_FOR_PLAYBACK_MS = 900
-        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
+        // Sit about two segments behind the live edge. Playing on the edge
+        // waits for the next file and the picture stops. Speed stays at 1x
+        // so the audio is not resampled.
+        private const val MIN_BUFFER_MS = 8_000
+        private const val MAX_BUFFER_MS = 20_000
+        private const val BUFFER_FOR_PLAYBACK_MS = 2_500
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 5_000
         private const val BACK_BUFFER_MS = 0
-        private const val HLS_LIVE_TARGET_OFFSET_MS = 5_500L
-        private const val HLS_LIVE_MIN_OFFSET_MS = 2_500L
-        private const val HLS_LIVE_MAX_OFFSET_MS = 28_000L
-        private const val HLS_LIVE_MAX_PLAYBACK_SPEED = 1.06f
+        private const val HLS_LIVE_TARGET_OFFSET_MS = 12_000L
+        private const val HLS_LIVE_MIN_OFFSET_MS = 8_000L
+        private const val HLS_LIVE_MAX_OFFSET_MS = 36_000L
+        private const val HLS_LIVE_MIN_PLAYBACK_SPEED = 1f
+        private const val HLS_LIVE_MAX_PLAYBACK_SPEED = 1f
         private const val LOAD_ERROR_RETRY_COUNT = 6
+    }
+}
+
+/**
+ * A 404 on a live segment means that CDN host already rotated.
+ * Retrying the same URL only delays the playlist refresh that publishes the next host.
+ */
+@OptIn(UnstableApi::class)
+private class HlsLiveLoadErrorPolicy : DefaultLoadErrorHandlingPolicy(6) {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val code = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)
+            ?.responseCode
+        if (code == 404 || code == 410) return C.TIME_UNSET
+        return super.getRetryDelayMsFor(loadErrorInfo)
     }
 }

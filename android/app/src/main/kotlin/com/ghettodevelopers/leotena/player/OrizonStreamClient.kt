@@ -24,6 +24,9 @@ object OrizonStreamClient {
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
+            .addInterceptor { chain ->
+                HlsPlaylistStitcher.maybeRewrite(chain.proceed(chain.request()))
+            }
             .build()
     }
 

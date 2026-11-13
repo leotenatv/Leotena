@@ -2,6 +2,8 @@ package com.ghettodevelopers.leotena
 
 import android.content.pm.ActivityInfo
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -17,8 +19,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -39,6 +43,12 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "OrizonPlayer"
+        private const val MAX_SAME_FORMAT_RETRIES = 4
+        private const val MAX_PLAYLIST_RESET_RELOADS = 8
+        private const val MAX_LIVE_EDGE_JUMPS = 6
+        private const val MAX_NETWORK_RETRIES = 8
+        private const val MAX_STALE_SEGMENT_RELOADS = 12
+        private const val STALE_SEGMENT_RELOAD_MS = 1_200L
         /** Cycle order shown on the zoom chip. */
         private val ZOOM_MODES = listOf("normal", "fill", "stretched", "contain")
     }
@@ -57,6 +67,15 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private val formatQueue = ArrayDeque<OrizonPlayerFactory.Format>()
     private val fallbackUrls = ArrayDeque<String>()
     private var handlingError = false
+    private var activeFormat = OrizonPlayerFactory.Format.HLS
+    private var playbackProven = false
+    private var sameFormatRetries = 0
+    private var playlistResetReloads = 0
+    private var liveEdgeJumps = 0
+    private var networkRetries = 0
+    private var staleSegmentReloads = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var audioFallbackApplied = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,6 +117,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
         zoomMode = normalizeZoomMode(playbackPreferences.videoZoomMode)
         applyZoomMode(zoomMode, announce = false)
         zoomChip.setOnClickListener { cycleZoom() }
+        playerView.setKeepContentOnPlayerReset(true)
         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
         playerView.keepScreenOn = true
         playerView.controllerAutoShow = true
@@ -106,8 +126,12 @@ class OrizonPlayerActivity : AppCompatActivity() {
         playerView.setShowFastForwardButton(false)
         playerView.setShowRewindButton(false)
         playerView.setShowSubtitleButton(false)
-        playerView.setErrorMessageProvider { _: PlaybackException ->
-            android.util.Pair(0, getString(R.string.channel_unavailable_message))
+        playerView.setErrorMessageProvider { error: PlaybackException ->
+            if (factory.isHlsPlaylistReset(error) || isBehindLiveWindow(error) || isStaleSegment(error)) {
+                android.util.Pair(0, "")
+            } else {
+                android.util.Pair(0, getString(R.string.channel_unavailable_message))
+            }
         }
         // Device back always leaves the player (do not navigate WebView history).
         onBackPressedDispatcher.addCallback(
@@ -119,8 +143,8 @@ class OrizonPlayerActivity : AppCompatActivity() {
             },
         )
 
-        val classified = factory.classify(session.mpdUrl)
-        Log.i(TAG, "open classified=$classified url=${session.mpdUrl.take(160)}")
+        val classified = factory.lockedFormat(session.mpdUrl) ?: factory.classify(session.mpdUrl)
+        Log.i(TAG, "open classified=$classified url=${safeUrlForLogs(session.mpdUrl)}")
         if (classified == OrizonPlayerFactory.Format.GATEWAY) {
             startWebView()
         } else {
@@ -187,6 +211,10 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     private fun enqueueFormats(first: OrizonPlayerFactory.Format) {
         formatQueue.clear()
+        sameFormatRetries = 0
+        playbackProven = false
+        // A known playlist or file stays on that parser. Trying DASH on `#EXTM3U` stops the stream.
+        if (factory.lockedFormat(session.mpdUrl) != null) return
         val rest = listOf(
             OrizonPlayerFactory.Format.HLS,
             OrizonPlayerFactory.Format.DASH,
@@ -195,14 +223,31 @@ class OrizonPlayerActivity : AppCompatActivity() {
         formatQueue.addAll(rest)
     }
 
-    private fun startExo(format: OrizonPlayerFactory.Format) {
+    private fun startExo(format: OrizonPlayerFactory.Format, soft: Boolean = false) {
         handlingError = false
+        activeFormat = format
         try {
             val exo = player ?: factory.createPlayer(
                 session.preferredAudioLanguage,
                 playbackPreferences,
             ).also { created ->
                 created.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY) {
+                            playbackProven = true
+                            sameFormatRetries = 0
+                            playlistResetReloads = 0
+                            liveEdgeJumps = 0
+                            networkRetries = 0
+                            staleSegmentReloads = 0
+                            formatQueue.clear()
+                        }
+                    }
+
+                    override fun onTracksChanged(tracks: Tracks) {
+                        ensureAudioTrack(created, tracks)
+                    }
+
                     override fun onPlayerError(error: PlaybackException) {
                         handlePlaybackError(error)
                     }
@@ -212,7 +257,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
             }
             playerView.visibility = View.VISIBLE
             webContainer.visibility = View.GONE
-            if (exo.mediaItemCount > 0) {
+            if (!soft && exo.mediaItemCount > 0) {
                 exo.stop()
                 exo.clearMediaItems()
             }
@@ -225,7 +270,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     private fun startWebView() {
         handlingError = false
-        Log.i(TAG, "failover → WebView url=${session.mpdUrl.take(160)}")
+        Log.i(TAG, "failover → WebView url=${safeUrlForLogs(session.mpdUrl)}")
         try {
             playerView.player = null
             player?.release()
@@ -266,41 +311,173 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     private fun handlePlaybackError(error: PlaybackException) {
         if (isFinishing || handlingError) return
+        if (isBehindLiveWindow(error)) {
+            recoverLiveEdge()
+            return
+        }
+        if (isStaleSegment(error)) {
+            recoverStaleSegment()
+            return
+        }
+        if (factory.isHlsPlaylistReset(error)) {
+            if (playlistResetReloads < MAX_PLAYLIST_RESET_RELOADS) {
+                playlistResetReloads += 1
+                handlingError = true
+                Log.w(TAG, "Live HLS playlist restarted — reloading ($playlistResetReloads)")
+                startExo(activeFormat, soft = true)
+                return
+            }
+        }
+        if (isNetworkFailure(error) && networkRetries < MAX_NETWORK_RETRIES) {
+            networkRetries += 1
+            val delayMs = (1_500L * networkRetries).coerceAtMost(10_000L)
+            handlingError = true
+            Log.w(TAG, "No network — retry $networkRetries in ${delayMs}ms (${error.cause?.message})")
+            mainHandler.postDelayed({
+                if (isFinishing) return@postDelayed
+                startExo(activeFormat, soft = true)
+            }, delayMs)
+            return
+        }
         handlingError = true
         Log.e(
             TAG,
-            "Playback error ${error.errorCode} url=${session.mpdUrl.take(160)} cause=${error.cause?.message}",
+            "Playback error ${error.errorCode} url=${safeUrlForLogs(session.mpdUrl)} cause=${error.cause?.message}",
             error,
         )
         retryOrFail(isHttpAccessError(error))
+    }
+
+    private fun isBehindLiveWindow(error: PlaybackException): Boolean {
+        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) return true
+        return generateSequence(error.cause) { it.cause }
+            .any { it.javaClass.simpleName == "BehindLiveWindowException" }
+    }
+
+    /**
+     * Swahili is preferred, but a beIN-style stream often has only Arabic or English.
+     * Leaving the preference set can leave the audio renderer with nothing to play.
+     */
+    private fun ensureAudioTrack(exo: ExoPlayer, tracks: Tracks) {
+        if (audioFallbackApplied) return
+        val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (audioGroups.isEmpty()) return
+        if (audioGroups.any { it.isSelected }) return
+        audioFallbackApplied = true
+        Log.w(TAG, "preferred audio missing — using the stream default track")
+        exo.trackSelectionParameters = exo.trackSelectionParameters
+            .buildUpon()
+            .setPreferredAudioLanguage(null)
+            .build()
+    }
+
+    /** The live playlist moved on. Jump to the current edge instead of changing parser. */
+    private fun recoverLiveEdge() {
+        val exo = player
+        if (exo != null && liveEdgeJumps < MAX_LIVE_EDGE_JUMPS) {
+            liveEdgeJumps += 1
+            handlingError = true
+            Log.w(TAG, "behind live window — seeking to live edge ($liveEdgeJumps)")
+            mainHandler.post {
+                if (isFinishing) return@post
+                val current = player ?: return@post
+                handlingError = false
+                current.seekToDefaultPosition()
+                current.prepare()
+                current.playWhenReady = true
+            }
+            return
+        }
+        if (sameFormatRetries < MAX_SAME_FORMAT_RETRIES) {
+            sameFormatRetries += 1
+            liveEdgeJumps = 0
+            Log.w(TAG, "behind live window — reloading $activeFormat attempt=$sameFormatRetries")
+            formatQueue.clear()
+            startExo(activeFormat)
+            return
+        }
+        handlingError = true
+        showUnavailableAndFinish()
+    }
+
+    private fun isNetworkFailure(error: PlaybackException): Boolean {
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+        ) {
+            return true
+        }
+        return generateSequence(error.cause) { it.cause }.any { cause ->
+            cause is java.net.UnknownHostException ||
+                cause is java.net.ConnectException ||
+                cause is java.net.NoRouteToHostException ||
+                cause is java.net.SocketException
+        }
+    }
+
+    /** Live CDNs rotate hosts. A 404 is an expired segment, not a denied channel. */
+    private fun isStaleSegment(error: PlaybackException): Boolean {
+        val message = generateSequence(error.cause) { it.cause }
+            .mapNotNull { it.message?.lowercase() }
+            .joinToString(" ")
+        if (!message.contains("response code: 404") && !message.contains("response code: 410")) {
+            return false
+        }
+        return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            message.contains("response code:")
+    }
+
+    private fun recoverStaleSegment() {
+        if (staleSegmentReloads >= MAX_STALE_SEGMENT_RELOADS) {
+            handlingError = true
+            Log.w(TAG, "segment 404 persisted — giving up")
+            retryOrFail(false)
+            return
+        }
+        staleSegmentReloads += 1
+        handlingError = true
+        Log.w(TAG, "segment 404 — refreshing playlist ($staleSegmentReloads)")
+        mainHandler.postDelayed({
+            if (isFinishing) return@postDelayed
+            startExo(activeFormat)
+        }, STALE_SEGMENT_RELOAD_MS)
     }
 
     private fun isHttpAccessError(error: PlaybackException): Boolean {
         val message = generateSequence(error.cause) { it.cause }
             .mapNotNull { it.message?.lowercase() }
             .joinToString(" ")
-        return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-            message.contains("response code: 403") ||
-            message.contains("response code: 401") ||
-            message.contains("response code: 404")
+        return message.contains("response code: 403") ||
+            message.contains("response code: 401")
     }
 
     private fun retryOrFail(httpAccessError: Boolean = false) {
-        if (httpAccessError) {
-            formatQueue.clear()
-            Log.w(TAG, "HTTP access error — skip format retries")
-        }
-        val nextFormat = formatQueue.removeFirstOrNull()
-        if (nextFormat != null) {
-            Log.w(TAG, "retry format=$nextFormat")
-            startExo(nextFormat)
-            return
+        val locked = factory.lockedFormat(session.mpdUrl)
+        if (locked != null || playbackProven) {
+            val format = locked ?: activeFormat
+            if (sameFormatRetries < MAX_SAME_FORMAT_RETRIES) {
+                sameFormatRetries += 1
+                Log.w(TAG, "reload format=$format attempt=$sameFormatRetries")
+                startExo(format)
+                return
+            }
+            Log.w(TAG, "format=$format exhausted — not switching parser")
+        } else {
+            if (httpAccessError) {
+                formatQueue.clear()
+                Log.w(TAG, "HTTP access error — skip format retries")
+            }
+            val nextFormat = formatQueue.removeFirstOrNull()
+            if (nextFormat != null) {
+                Log.w(TAG, "retry format=$nextFormat")
+                startExo(nextFormat)
+                return
+            }
         }
         val nextUrl = fallbackUrls.removeFirstOrNull()
         if (nextUrl != null) {
-            Log.w(TAG, "retry fallback url=${nextUrl.take(160)}")
+            Log.w(TAG, "retry fallback url=${safeUrlForLogs(nextUrl)}")
             session = session.copy(mpdUrl = nextUrl)
-            val classified = factory.classify(nextUrl)
+            val classified = factory.lockedFormat(nextUrl) ?: factory.classify(nextUrl)
             if (classified == OrizonPlayerFactory.Format.GATEWAY) {
                 startWebView()
             } else {
@@ -309,7 +486,9 @@ class OrizonPlayerActivity : AppCompatActivity() {
             }
             return
         }
-        if (webViewEngine == null) {
+        if (webViewEngine == null &&
+            factory.classify(session.mpdUrl) == OrizonPlayerFactory.Format.GATEWAY
+        ) {
             startWebView()
             return
         }
@@ -349,6 +528,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         try {
             playerView.player = null
         } catch (_: Exception) {

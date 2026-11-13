@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Lets the integrity check see whether a VPN (used by traffic-capture apps) is active. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <!-- Android 13+ requires this to show any notification, including FCM pushes. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
@@ -7,6 +9,7 @@
 
     <!-- Keep Play device coverage wide — player/PiP/landscape must not exclude cars/tablets. -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.faketouch" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
@@ -18,6 +21,9 @@
         android:label="Leotena"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:banner="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
@@ -40,6 +46,10 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
             <!-- FCM tray tap → same MainActivity, so splash/home run as usual. -->
             <intent-filter>
@@ -90,5 +100,26 @@
             <data android:scheme="whatsapp"/>
         </intent>
         <package android:name="com.whatsapp"/>
+        <package android:name="com.reqable.android"/>
+        <package android:name="com.guoshi.httpcanary"/>
+        <package android:name="com.guoshi.httpcanary.premium"/>
+        <package android:name="app.greyshirts.sslcapture"/>
+        <package android:name="tech.httptoolkit.android.v1"/>
+        <package android:name="com.emanuelef.remote_capture"/>
+        <package android:name="com.minhui.networkcapture"/>
+        <package android:name="jp.co.taosoftware.android.packetcapture"/>
+        <package android:name="com.egorovandreyrm.pcapremote"/>
+        <package android:name="org.proxydroid"/>
+        <package android:name="org.sandroproxy.drony"/>
+        <package android:name="com.evozi.injector"/>
+        <package android:name="com.chelpus.lackypatch"/>
+        <package android:name="com.dimonvideo.luckypatcher"/>
+        <package android:name="com.forpda.lp"/>
+        <package android:name="com.android.vending.billing.InAppBillingService.LACK"/>
+        <package android:name="com.android.vending.billing.InAppBillingService.LOCK"/>
+        <package android:name="com.android.vending.billing.InAppBillingService.LUCK"/>
+        <package android:name="de.robv.android.xposed.installer"/>
+        <package android:name="org.meowcat.edxposed.manager"/>
+        <package android:name="org.lsposed.manager"/>
     </queries>
 </manifest>

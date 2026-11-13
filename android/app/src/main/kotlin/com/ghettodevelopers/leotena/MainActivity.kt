@@ -1,12 +1,15 @@
 package com.ghettodevelopers.leotena
 
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
 import android.webkit.WebView
 import com.ghettodevelopers.leotena.player.PlaybackPreferences
+import com.ghettodevelopers.leotena.player.TvExoPlayerFactory
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -56,6 +59,30 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.ghettodevelopers.leotena/integrity")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "inspect" -> result.success(IntegrityCheck.inspect(this))
+                    "openAppSettings" -> result.success(
+                        IntegrityCheck.openAppSettings(this, call.argument<String>("packageName").orEmpty()),
+                    )
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.ghettodevelopers.leotena/device")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isTelevision" -> result.success(isTelevision())
+                    else -> result.notImplemented()
+                }
+            }
+
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "leotena/exo_player",
+            TvExoPlayerFactory(flutterEngine.dartExecutor.binaryMessenger),
+        )
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, nativePlayerChannel)
             .setMethodCallHandler { call, result ->
@@ -135,5 +162,14 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun isTelevision(): Boolean {
+        val pm = packageManager
+        if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return true
+        if (pm.hasSystemFeature("android.hardware.type.television")) return true
+        val uiType = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        if (uiType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+        return !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
 }

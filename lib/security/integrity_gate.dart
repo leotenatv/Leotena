@@ -15,7 +15,7 @@ class IntegrityGate extends StatefulWidget {
 }
 
 class _IntegrityGateState extends State<IntegrityGate> with WidgetsBindingObserver {
-  bool? _blocked;
+  IntegrityResult? _result;
   Timer? _recheck;
   bool _busy = false;
 
@@ -26,7 +26,7 @@ class _IntegrityGateState extends State<IntegrityGate> with WidgetsBindingObserv
   void initState() {
     super.initState();
     if (_widgetTest) {
-      _blocked = false;
+      _result = IntegrityResult.clear;
       return;
     }
     WidgetsBinding.instance.addObserver(this);
@@ -50,9 +50,9 @@ class _IntegrityGateState extends State<IntegrityGate> with WidgetsBindingObserv
     if (_busy) return;
     _busy = true;
     try {
-      final blocked = await clientIntegrityBlocked();
+      final result = await clientIntegrity();
       if (!mounted) return;
-      setState(() => _blocked = blocked);
+      setState(() => _result = result);
     } finally {
       _busy = false;
     }
@@ -60,19 +60,21 @@ class _IntegrityGateState extends State<IntegrityGate> with WidgetsBindingObserv
 
   @override
   Widget build(BuildContext context) {
-    if (_blocked == null) {
+    final result = _result;
+    if (result == null) {
       return const ColoredBox(color: AppColors.bg);
     }
-    if (_blocked == true) {
-      return _IntegrityBlock(onRetry: _check);
+    if (result.blocked) {
+      return _IntegrityBlock(result: result, onRetry: _check);
     }
     return widget.child;
   }
 }
 
 class _IntegrityBlock extends StatelessWidget {
+  final IntegrityResult result;
   final Future<void> Function() onRetry;
-  const _IntegrityBlock({required this.onRetry});
+  const _IntegrityBlock({required this.result, required this.onRetry});
 
   @override
   Widget build(BuildContext context) {
@@ -107,10 +109,22 @@ class _IntegrityBlock extends StatelessWidget {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      integrityBlockMessage,
+                      result.message,
                       textAlign: TextAlign.center,
                       style: AppTheme.body(15, color: AppColors.textSecondary),
                     ),
+                    if (result.apps.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      for (final app in result.apps)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Text(
+                            '• ${app.label}',
+                            textAlign: TextAlign.center,
+                            style: AppTheme.body(15, weight: FontWeight.w800),
+                          ),
+                        ),
+                    ],
                     const SizedBox(height: 26),
                     FilledButton(
                       style: FilledButton.styleFrom(
@@ -125,6 +139,14 @@ class _IntegrityBlock extends StatelessWidget {
                         style: AppTheme.body(15, color: Colors.white, weight: FontWeight.w800),
                       ),
                     ),
+                    if (result.apps.isNotEmpty)
+                      TextButton(
+                        onPressed: () => openFlaggedAppSettings(result.apps.first.packageName),
+                        child: Text(
+                          'Fungua mipangilio ya app',
+                          style: AppTheme.body(14, color: AppColors.textSecondary, weight: FontWeight.w700),
+                        ),
+                      ),
                   ],
                 ),
               ),
