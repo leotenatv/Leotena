@@ -628,6 +628,170 @@ class NotificationLog {
       );
 }
 
+enum ReminderKind { expired, expiring }
+
+/// One user whose subscription has ended, or ends within 3 days.
+class ReminderItem {
+  final String id;
+  final String deviceId;
+  final String name;
+  final String phone;
+  final ReminderKind kind;
+  final DateTime premiumUntil;
+  final int? daysLeft;
+  final int? daysAgo;
+  /// False when the install has no push token (notifications off, or Windows).
+  final bool reachable;
+  final DateTime? lastReminderAt;
+  final bool remindedThisCycle;
+
+  const ReminderItem({
+    required this.id,
+    required this.deviceId,
+    required this.name,
+    required this.phone,
+    required this.kind,
+    required this.premiumUntil,
+    this.daysLeft,
+    this.daysAgo,
+    required this.reachable,
+    this.lastReminderAt,
+    required this.remindedThisCycle,
+  });
+
+  String get displayName => name.trim().isEmpty ? deviceId : name.trim();
+
+  factory ReminderItem.fromJson(Map<String, dynamic> json) => ReminderItem(
+        id: json['id'] as String,
+        deviceId: json['deviceId'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        phone: json['phone'] as String? ?? '',
+        kind: json['kind'] == 'expired' ? ReminderKind.expired : ReminderKind.expiring,
+        premiumUntil: DateTime.parse(json['premiumUntil'] as String),
+        daysLeft: json['daysLeft'] as int?,
+        daysAgo: json['daysAgo'] as int?,
+        reachable: json['reachable'] as bool? ?? false,
+        lastReminderAt:
+            json['lastReminderAt'] != null ? DateTime.tryParse(json['lastReminderAt'] as String) : null,
+        remindedThisCycle: json['remindedThisCycle'] as bool? ?? false,
+      );
+}
+
+class ReminderCounts {
+  final int total;
+  final int reachable;
+  final int reminded;
+
+  const ReminderCounts({this.total = 0, this.reachable = 0, this.reminded = 0});
+
+  factory ReminderCounts.fromJson(Map<String, dynamic>? json) => ReminderCounts(
+        total: json?['total'] as int? ?? 0,
+        reachable: json?['reachable'] as int? ?? 0,
+        reminded: json?['reminded'] as int? ?? 0,
+      );
+}
+
+class ReminderMessage {
+  final String title;
+  final String body;
+
+  const ReminderMessage({required this.title, required this.body});
+
+  factory ReminderMessage.fromJson(Map<String, dynamic>? json) => ReminderMessage(
+        title: json?['title'] as String? ?? '',
+        body: json?['body'] as String? ?? '',
+      );
+}
+
+/// Everything the Vikumbusho screen shows, loaded in one request.
+class ReminderOverview {
+  final bool auto;
+  final ReminderCounts expired;
+  final ReminderCounts expiring;
+  final ReminderMessage expiredMessage;
+  final ReminderMessage expiringMessage;
+  final List<ReminderItem> items;
+
+  const ReminderOverview({
+    this.auto = false,
+    this.expired = const ReminderCounts(),
+    this.expiring = const ReminderCounts(),
+    this.expiredMessage = const ReminderMessage(title: '', body: ''),
+    this.expiringMessage = const ReminderMessage(title: '', body: ''),
+    this.items = const [],
+  });
+
+  factory ReminderOverview.fromJson(Map<String, dynamic> json) {
+    final counts = json['counts'] as Map<String, dynamic>? ?? const {};
+    final messages = json['messages'] as Map<String, dynamic>? ?? const {};
+    return ReminderOverview(
+      auto: json['auto'] as bool? ?? false,
+      expired: ReminderCounts.fromJson(counts['expired'] as Map<String, dynamic>?),
+      expiring: ReminderCounts.fromJson(counts['expiring'] as Map<String, dynamic>?),
+      expiredMessage: ReminderMessage.fromJson(messages['expired'] as Map<String, dynamic>?),
+      expiringMessage: ReminderMessage.fromJson(messages['expiring'] as Map<String, dynamic>?),
+      items: (json['items'] as List<dynamic>? ?? const [])
+          .map((e) => ReminderItem.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+
+  ReminderCounts countsFor(ReminderKind kind) => kind == ReminderKind.expired ? expired : expiring;
+
+  ReminderMessage messageFor(ReminderKind kind) =>
+      kind == ReminderKind.expired ? expiredMessage : expiringMessage;
+
+  ReminderOverview copyWith({bool? auto}) => ReminderOverview(
+        auto: auto ?? this.auto,
+        expired: expired,
+        expiring: expiring,
+        expiredMessage: expiredMessage,
+        expiringMessage: expiringMessage,
+        items: items,
+      );
+}
+
+/// Outcome of one "send reminders" request.
+class ReminderSendResult {
+  final int attempted;
+  final int successCount;
+  final int failureCount;
+  final int noToken;
+  final int cooldown;
+
+  const ReminderSendResult({
+    required this.attempted,
+    required this.successCount,
+    required this.failureCount,
+    required this.noToken,
+    required this.cooldown,
+  });
+
+  factory ReminderSendResult.fromJson(Map<String, dynamic> json) {
+    final skipped = json['skipped'] as Map<String, dynamic>? ?? const {};
+    return ReminderSendResult(
+      attempted: json['attempted'] as int? ?? 0,
+      successCount: json['successCount'] as int? ?? 0,
+      failureCount: json['failureCount'] as int? ?? 0,
+      noToken: skipped['noToken'] as int? ?? 0,
+      cooldown: skipped['cooldown'] as int? ?? 0,
+    );
+  }
+
+  String get summary {
+    if (attempted == 0) {
+      if (cooldown > 0) return 'Wote walikumbushwa ndani ya saa 20 zilizopita.';
+      if (noToken > 0) return 'Hakuna aliyepatikana kupokea arifa ($noToken hawana arifa).';
+      return 'Hakuna wa kutumia kikumbusho kwa sasa.';
+    }
+    final parts = <String>['$successCount wamepokea'];
+    if (failureCount > 0) parts.add('$failureCount wameshindwa');
+    if (cooldown > 0) parts.add('$cooldown walikumbushwa hivi karibuni');
+    if (noToken > 0) parts.add('$noToken hawana arifa');
+    return parts.join(' • ');
+  }
+}
+
 class ActivityItem {
   final String title;
   final String subtitle;

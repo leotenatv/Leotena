@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 import '../theme/responsive.dart';
+import '../widgets/account_status_bar.dart';
 import '../widgets/app_backdrop.dart';
+import '../widgets/reminder_tap_host.dart';
 import 'home_screen.dart';
 import 'ratiba_screen.dart';
 import 'mtumiaji_screen.dart';
@@ -80,30 +82,38 @@ class _RootShellState extends State<RootShell> {
           body: AppBackdrop.fill(
             child: Stack(
               children: [
+                const ReminderTapHost(),
                 Positioned.fill(
                   child: Padding(
                     padding: EdgeInsets.only(top: statusTop),
-                    child: Stack(
+                    child: Column(
                       children: [
-                        AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 350),
-                          transitionBuilder: (child, anim) => FadeTransition(
-                            opacity: anim,
-                            child: SlideTransition(
-                              position: Tween(begin: const Offset(0, 0.02), end: Offset.zero).animate(anim),
-                              child: child,
-                            ),
-                          ),
-                          child: KeyedSubtree(key: ValueKey(_index), child: _pages[_index]),
-                        ),
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: _FloatingNav(
-                            index: _index,
-                            tabs: _tabs,
-                            onTap: (i) => setState(() => _index = i),
+                        const AccountStatusBar(),
+                        Expanded(
+                          child: Stack(
+                            children: [
+                              AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 350),
+                                transitionBuilder: (child, anim) => FadeTransition(
+                                  opacity: anim,
+                                  child: SlideTransition(
+                                    position: Tween(begin: const Offset(0, 0.02), end: Offset.zero).animate(anim),
+                                    child: child,
+                                  ),
+                                ),
+                                child: KeyedSubtree(key: ValueKey(_index), child: _pages[_index]),
+                              ),
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                child: _FloatingNav(
+                                  index: _index,
+                                  tabs: _tabs,
+                                  onTap: (i) => setState(() => _index = i),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],

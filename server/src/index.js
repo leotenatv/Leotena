@@ -7,6 +7,7 @@ const morgan = require('morgan');
 const { errorHandler } = require('./middleware/errorHandler');
 const { startPendingPaymentSweeper } = require('./lib/premiumPayment');
 const { startPaymentDispatcher } = require('./lib/paymentDispatch');
+const { startReminderScheduler } = require('./lib/reminders');
 
 const app = express();
 
@@ -24,6 +25,7 @@ app.use(require('./routes/pricing.routes'));
 app.use(require('./routes/devices.routes'));
 app.use(require('./routes/subscriptions.routes'));
 app.use(require('./routes/notifications.routes'));
+app.use(require('./routes/reminders.routes'));
 app.use('/api/partner', require('./routes/partner.routes'));
 app.use(require('./routes/payments.routes'));
 
@@ -38,4 +40,5 @@ app.listen(port, () => {
   console.log(`leotena-server listening on :${port}`);
   startPaymentDispatcher();
   startPendingPaymentSweeper();
+  startReminderScheduler();
 });

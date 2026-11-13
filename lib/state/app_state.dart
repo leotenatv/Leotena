@@ -12,6 +12,9 @@ import '../data/push_notifications.dart';
 import '../data/sonicpesa_payment_service.dart';
 import '../models/models.dart';
 
+/// Show the "ongeza muda" warning when this many days (or fewer) are left.
+const int kExpiryWarningDays = 3;
+
 /// Central app state (MVVM view-model / state management via ChangeNotifier).
 ///
 /// Holds subscription status, favorites, the currently playing source and the
@@ -68,6 +71,19 @@ class AppState extends ChangeNotifier {
     return _subEnd.isAfter(DateTime.now());
   }
   DateTime get subEnd => _subEnd;
+
+  /// True once the server has told us this install has (or had) a timed kifurushi.
+  /// A brand-new free install never sets it, so it is never nagged to "renew".
+  bool _hadTimedPremium = false;
+
+  /// The kifurushi ran out and the user is locked out again.
+  bool get subscriptionExpired =>
+      _hadTimedPremium && !subscribed && !_subEnd.isAfter(DateTime.now());
+
+  /// Active, but ending within [kExpiryWarningDays] days.
+  bool get subscriptionEndingSoon =>
+      subscribed && _subEnd.difference(DateTime.now()) <= const Duration(days: kExpiryWarningDays);
+
   String get userName => _userName;
   String get phoneNumber => _phoneNumber;
   String get supportWhatsApp => _appSettings.supportWhatsApp;
@@ -271,7 +287,10 @@ class AppState extends ChangeNotifier {
     DateTime? until;
     if (premiumUntil != null) {
       until = DateTime.tryParse(premiumUntil);
-      if (until != null) _subEnd = until;
+      if (until != null) {
+        _subEnd = until;
+        _hadTimedPremium = true;
+      }
     }
     final wasPremium = _subscribed;
     if (access != null) {
@@ -299,6 +318,7 @@ class AppState extends ChangeNotifier {
   /// Unlocks all premium channels/movies for [until] (or [fallbackDays] from now/existing).
   void _unlockPremium({DateTime? until, int? fallbackDays}) {
     _subscribed = true;
+    _hadTimedPremium = true;
     final now = DateTime.now();
     if (until != null && until.isAfter(now)) {
       _subEnd = until;

@@ -11,6 +11,7 @@ import 'carousel_screen.dart';
 import 'dashboard_screen.dart';
 import 'notifications_screen.dart';
 import 'ratiba_screen.dart';
+import 'reminders_screen.dart';
 import 'settings_screen.dart';
 import 'subscriptions_screen.dart';
 import 'pricing_screen.dart';
@@ -33,6 +34,8 @@ class AdminShell extends StatelessWidget {
         return const PricingScreen();
       case 'subscriptions':
         return const SubscriptionsScreen();
+      case 'reminders':
+        return const RemindersScreen();
       case 'notifications':
         return const NotificationsScreen();
       case 'analytics':

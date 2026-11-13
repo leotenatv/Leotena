@@ -115,18 +115,72 @@ class _SuccessModalState extends State<SuccessModal> {
   }
 }
 
+const _swahiliMonths = [
+  'Jan', 'Feb', 'Mac', 'Apr', 'Mei', 'Jun', 'Jul', 'Ago', 'Sep', 'Okt', 'Nov', 'Des',
+];
+
+/// e.g. "13 Nov 2026, 18:45"
+String formatExpiry(DateTime when) {
+  final t = when.toLocal();
+  final hh = t.hour.toString().padLeft(2, '0');
+  final mm = t.minute.toString().padLeft(2, '0');
+  return '${t.day} ${_swahiliMonths[t.month - 1]} ${t.year}, $hh:$mm';
+}
+
+/// "Ongeza muda wa kifurushi": the user picks a price and pays; the server adds
+/// that many days on top of what is left, and only after the payment succeeds.
+class ExtendSubscription {
+  ExtendSubscription._();
+
+  static Future<void> open(BuildContext context) async {
+    final state = context.read<AppState>();
+    var packages = state.packages;
+    if (packages.isEmpty) {
+      try {
+        await state.refreshContent();
+      } catch (_) {}
+      if (!context.mounted) return;
+      packages = context.read<AppState>().packages;
+    }
+    if (!context.mounted) return;
+    if (packages.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Vifurushi havipatikani kwa sasa. Angalia mtandao kisha jaribu tena.',
+            style: AppTheme.body(13, color: Colors.white),
+          ),
+          backgroundColor: AppColors.navy,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      );
+      return;
+    }
+    await PaymentSheet.show(context, packages, extend: true);
+  }
+}
+
 /// Bottom-sheet payment screen: pick a kifurushi (package) and activate.
 class PaymentSheet extends StatefulWidget {
   final List<SubscriptionPackage> packages;
-  const PaymentSheet({super.key, required this.packages});
 
-  static Future<void> show(BuildContext context, List<SubscriptionPackage> packages) {
+  /// Renewal / add-time mode (account may already be premium).
+  final bool extend;
+  const PaymentSheet({super.key, required this.packages, this.extend = false});
+
+  static Future<void> show(
+    BuildContext context,
+    List<SubscriptionPackage> packages, {
+    bool extend = false,
+  }) {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       barrierColor: const Color(0xFF0F2748).withValues(alpha: 0.5),
-      builder: (_) => PaymentSheet(packages: packages),
+      constraints: const BoxConstraints(maxWidth: 520),
+      builder: (_) => PaymentSheet(packages: packages, extend: extend),
     );
   }
 
@@ -154,7 +208,8 @@ class _PaymentSheetState extends State<PaymentSheet> {
         final popular = pkgs.where((p) => p.popular);
         _selected = popular.isNotEmpty ? popular.first.id : pkgs.first.id;
       }
-      await PaymentVoices.playAsset(PaymentVoices.packageAsset);
+      // A renewal needs no walkthrough voice.
+      if (!widget.extend) await PaymentVoices.playAsset(PaymentVoices.packageAsset);
     });
   }
 
@@ -221,11 +276,15 @@ class _PaymentSheetState extends State<PaymentSheet> {
       );
       if (!mounted || wait.cancelled) return;
       if (wait.status?.completed == true && state.subscribed) {
+        final extended = widget.extend;
+        final until = state.subEnd;
         Navigator.of(context).pop();
         SuccessModal.show(
           context,
-          title: 'Malipo Yamefanikiwa!',
-          message: 'Karibu $name! Kifurushi cha ${selectedPkg.name} (TSh ${selectedPkg.price}) kimewezeshwa.',
+          title: extended ? 'Muda Umeongezwa!' : 'Malipo Yamefanikiwa!',
+          message: extended
+              ? 'Asante $name! Kifurushi cha ${selectedPkg.name} kimeongezwa. Kifurushi chako sasa kinaisha ${formatExpiry(until)}.'
+              : 'Karibu $name! Kifurushi cha ${selectedPkg.name} (TSh ${selectedPkg.price}) kimewezeshwa.',
         );
         return;
       }
@@ -295,6 +354,26 @@ class _PaymentSheetState extends State<PaymentSheet> {
   @override
   Widget build(BuildContext context) {
     final selectedPkg = widget.packages.firstWhere((p) => p.id == _selected, orElse: () => widget.packages.first);
+    final app = context.watch<AppState>();
+    final renewing = widget.extend;
+    final String heading;
+    final String subheading;
+    if (!renewing) {
+      heading = 'Chagua Kifurushi';
+      subheading = 'Jaza taarifa zako kisha chagua kifurushi.';
+    } else if (app.subscribed) {
+      heading = 'Ongeza Muda wa Kifurushi';
+      subheading =
+          'Kifurushi chako kinaisha ${formatExpiry(app.subEnd)}. Chagua bei; muda utaongezwa juu ya ulioubakiza baada ya malipo kufanikiwa.';
+    } else {
+      heading = 'Fanya Malipo ya Kifurushi';
+      subheading = 'Kifurushi chako kimeisha. Chagua bei kisha ulipe ili uendelee kutazama.';
+    }
+    final actionLabel = _paying
+        ? 'Inasubiri malipo…'
+        : renewing && app.subscribed
+            ? 'Lipa & Ongeza Muda — TSh ${selectedPkg.price}'
+            : 'Lipa & Wezesha — TSh ${selectedPkg.price}';
 
     return Container(
       padding: EdgeInsets.fromLTRB(24, 12, 24, 24 + MediaQuery.of(context).viewInsets.bottom),
@@ -323,10 +402,10 @@ class _PaymentSheetState extends State<PaymentSheet> {
               child: const Icon(Icons.workspace_premium_rounded, color: Colors.white, size: 36),
             ),
             const SizedBox(height: 16),
-            Text('Chagua Kifurushi', style: AppTheme.heading(23)),
+            Text(heading, style: AppTheme.heading(23), textAlign: TextAlign.center),
             const SizedBox(height: 6),
             Text(
-              'Jaza taarifa zako kisha chagua kifurushi.',
+              subheading,
               textAlign: TextAlign.center,
               style: AppTheme.body(13, color: AppColors.textSecondary),
             ),
@@ -393,9 +472,7 @@ class _PaymentSheetState extends State<PaymentSheet> {
             }),
             const SizedBox(height: 8),
             PrimaryButton(
-              label: _paying
-                  ? 'Inasubiri malipo…'
-                  : 'Lipa & Wezesha — TSh ${selectedPkg.price}',
+              label: actionLabel,
               onTap: () => _submit(selectedPkg),
             ),
             const SizedBox(height: 12),

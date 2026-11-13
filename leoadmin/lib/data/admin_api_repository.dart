@@ -200,4 +200,32 @@ class AdminApiRepository {
   }
 
   Future<void> deleteNotification(String id) => client.delete('/admin/notifications/$id');
+
+  // ── Reminders (Vikumbusho) ───────────────────────────────
+  Future<ReminderOverview> getReminders() async {
+    final res = await client.get('/admin/reminders');
+    return ReminderOverview.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<ReminderSendResult> sendReminders(
+    ReminderKind kind, {
+    List<String> ids = const [],
+    bool force = false,
+    String? title,
+    String? message,
+  }) async {
+    final res = await client.post('/admin/reminders/send', body: {
+      'kind': kind.name,
+      if (ids.isNotEmpty) 'ids': ids,
+      if (force) 'force': true,
+      if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+      if (message != null && message.trim().isNotEmpty) 'message': message.trim(),
+    });
+    return ReminderSendResult.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<bool> setAutoReminders(bool auto) async {
+    final res = await client.put('/admin/reminders/settings', body: {'auto': auto});
+    return (res as Map<String, dynamic>)['auto'] as bool? ?? auto;
+  }
 }

@@ -23,6 +23,10 @@ class AdminState extends ChangeNotifier {
   List<AppUser> _users = [];
   List<SubscriptionRecord> _subscriptions = [];
   List<NotificationLog> _notifications = [];
+  ReminderOverview _reminders = const ReminderOverview();
+
+  bool loadingReminders = false;
+  String? remindersError;
 
   bool loadingChannels = false;
   bool loadingSchedule = false;
@@ -54,6 +58,7 @@ class AdminState extends ChangeNotifier {
   List<AppUser> get users => List.unmodifiable(_users);
   List<SubscriptionRecord> get subscriptions => List.unmodifiable(_subscriptions);
   List<NotificationLog> get notifications => List.unmodifiable(_notifications);
+  ReminderOverview get reminders => _reminders;
 
   List<AdminCarouselSlide> get slides {
     final list = List<AdminCarouselSlide>.from(_slides);
@@ -158,6 +163,8 @@ class AdminState extends ChangeNotifier {
     _users = [];
     _subscriptions = [];
     _notifications = [];
+    _reminders = const ReminderOverview();
+    remindersError = null;
     notifyListeners();
   }
 
@@ -171,6 +178,7 @@ class AdminState extends ChangeNotifier {
       _loadUsers(),
       _loadSubscriptions(),
       _loadNotifications(),
+      _loadReminders(),
     ]);
   }
 
@@ -574,6 +582,54 @@ class AdminState extends ChangeNotifier {
     await _repo.deleteSubscription(id);
     _subscriptions = _subscriptions.where((s) => s.id != id).toList();
     notifyListeners();
+  }
+
+  // ── Reminders (Vikumbusho) ──────────────────────────────────
+  Future<void> refreshReminders() => _loadReminders();
+
+  Future<void> _loadReminders() async {
+    loadingReminders = true;
+    notifyListeners();
+    try {
+      _reminders = await _repo.getReminders();
+      remindersError = null;
+    } on ApiException catch (e) {
+      remindersError = e.message;
+    } catch (e) {
+      remindersError = 'Imeshindwa kupakia vikumbusho';
+    } finally {
+      loadingReminders = false;
+      notifyListeners();
+    }
+  }
+
+  /// Sends the reminder, then reloads so the lists show who was just notified.
+  Future<ReminderSendResult> sendReminders(
+    ReminderKind kind, {
+    List<String> ids = const [],
+    bool force = false,
+    String? title,
+    String? message,
+  }) async {
+    final result = await _repo.sendReminders(kind, ids: ids, force: force, title: title, message: message);
+    await _loadReminders();
+    await _loadNotifications();
+    return result;
+  }
+
+  Future<void> setAutoReminders(bool auto) async {
+    final previous = _reminders;
+    _reminders = _reminders.copyWith(auto: auto);
+    notifyListeners();
+    try {
+      final saved = await _repo.setAutoReminders(auto);
+      _reminders = _reminders.copyWith(auto: saved);
+    } catch (_) {
+      _reminders = previous;
+      rethrow;
+    } finally {
+      notifyListeners();
+    }
   }
 
   // ── Notifications (Arifa) ───────────────────────────────────

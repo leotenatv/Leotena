@@ -10,6 +10,7 @@ import '../theme/app_theme.dart';
 import '../theme/responsive.dart';
 import '../widgets/common.dart';
 import '../widgets/premium_lock_modal.dart';
+import 'payment_sheet.dart';
 
 /// User profile tab — name, phone, device id, msaada (WhatsApp), subscription time.
 class MtumiajiScreen extends StatefulWidget {
@@ -39,6 +40,8 @@ class _MtumiajiScreenState extends State<MtumiajiScreen> {
   }
 
   void _openPremium() => PremiumLockModal.show(context);
+
+  void _extend() => ExtendSubscription.open(context);
 
   void _copyDeviceId(String id) {
     Clipboard.setData(ClipboardData(text: id));
@@ -106,7 +109,10 @@ class _MtumiajiScreenState extends State<MtumiajiScreen> {
                     SizedBox(height: r.sectionGap),
                     Padding(
                       padding: EdgeInsets.symmetric(horizontal: r.pageGutter),
-                      child: PrimaryButton(label: 'Fanya Malipo', onTap: _openPremium),
+                      // People who already paid once go straight to the price picker.
+                      child: state.subscriptionExpired
+                          ? PrimaryButton(label: 'Ongeza muda wa kifurushi', onTap: _extend)
+                          : PrimaryButton(label: 'Fanya Malipo', onTap: _openPremium),
                     ),
                   ],
                 ],
@@ -296,6 +302,12 @@ class _MtumiajiScreenState extends State<MtumiajiScreen> {
                           ),
                         ))
                     .toList(),
+              ),
+              const SizedBox(height: 14),
+              PrimaryButton(
+                label: 'Ongeza muda wa kifurushi',
+                icon: Icons.add_circle_rounded,
+                onTap: _extend,
               ),
             ] else ...[
               const SizedBox(height: 13),

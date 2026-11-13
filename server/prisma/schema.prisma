@@ -41,6 +41,9 @@ model Setting {
   forceUpdateMessage String  @default("")
   playStoreUrl       String  @default("https://play.google.com/store/apps/details?id=com.ghettodevelopers.leotena")
 
+  /// Send expiry reminders automatically (daytime EAT only). Off until an admin turns it on.
+  autoReminders Boolean @default(false)
+
   updatedAt DateTime @updatedAt
 }
 
@@ -131,6 +134,12 @@ model Device {
   /// Firebase Cloud Messaging registration token for this install. Null
   /// until the app has requested notification permission and registered one.
   fcmToken     String?
+  /// The premiumUntil value an "expires in 3 days" reminder was last sent for.
+  /// A renewal changes premiumUntil, so the next cycle is reminded again.
+  reminderExpiringFor DateTime?
+  /// The premiumUntil value an "already expired" reminder was last sent for.
+  reminderExpiredFor  DateTime?
+  lastReminderAt      DateTime?
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
 

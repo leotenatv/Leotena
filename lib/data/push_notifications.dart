@@ -24,6 +24,20 @@ const _androidChannel = AndroidNotificationChannel(
 
 final _localNotifications = FlutterLocalNotificationsPlugin();
 
+/// FCM `data.kind` the server sets on expiry reminders.
+const kReminderKind = 'subscription_reminder';
+
+/// Raised when the user taps a subscription reminder. The main shells watch it
+/// and open the "Ongeza muda wa kifurushi" sheet once the app is ready.
+class ReminderTap {
+  ReminderTap._();
+  static final ValueNotifier<bool> pending = ValueNotifier<bool>(false);
+  static void request() => pending.value = true;
+}
+
+bool _isReminder(RemoteMessage message) =>
+    (message.data['kind'] ?? '').toString() == kReminderKind;
+
 /// Must be a top-level (or static) function, invoked in its own isolate when
 /// a push arrives while the app is backgrounded/terminated. FCM already
 /// renders the system-tray notification for these automatically — this hook
@@ -49,8 +63,10 @@ Future<void> setupLocalNotifications() async {
 
   await _localNotifications.initialize(
     const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
-    // Tap just resumes MainActivity (singleTop) → splash/home as a normal launch.
-    onDidReceiveNotificationResponse: (_) {},
+    // A tap resumes MainActivity (singleTop). Reminders also open the add-time sheet.
+    onDidReceiveNotificationResponse: (response) {
+      if (response.payload == kReminderKind) ReminderTap.request();
+    },
   );
 
   // iOS / macOS: show banner + sound even while app is in foreground.
@@ -61,12 +77,16 @@ Future<void> setupLocalNotifications() async {
   );
 }
 
-/// Cold-start and background-tap: do not route to a special screen. The
-/// existing splash → AppGate → home path already runs.
+/// Cold-start and background-tap: normal pushes just open the app through the
+/// existing splash → AppGate → home path. Expiry reminders additionally ask the
+/// main shell to open the add-time sheet.
 Future<void> attachNotificationOpenHandlers() async {
-  FirebaseMessaging.onMessageOpenedApp.listen((_) {});
+  FirebaseMessaging.onMessageOpenedApp.listen((message) {
+    if (_isReminder(message)) ReminderTap.request();
+  });
   try {
-    await FirebaseMessaging.instance.getInitialMessage();
+    final initial = await FirebaseMessaging.instance.getInitialMessage();
+    if (initial != null && _isReminder(initial)) ReminderTap.request();
   } catch (_) {}
 }
 
@@ -147,5 +167,6 @@ void showForegroundNotification(RemoteMessage message) {
         category: AndroidNotificationCategory.message,
       ),
     ),
+    payload: _isReminder(message) ? kReminderKind : null,
   );
 }

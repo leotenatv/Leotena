@@ -222,8 +222,62 @@ async function broadcastPush(input) {
   };
 }
 
+/**
+ * Send one notification to specific devices (not a broadcast).
+ * `devices` is [{ id, fcmToken }]. `data` values are coerced to strings.
+ * Returns which device ids were reached so callers only mark those as notified.
+ */
+async function sendToDeviceTokens(devices, { title, body, data }) {
+  const targets = uniqueTokenDevices(devices);
+  const payload = {};
+  for (const [k, v] of Object.entries(data || {})) payload[k] = String(v);
+
+  let successCount = 0;
+  let failureCount = 0;
+  const sentDeviceIds = [];
+  const deadTokenDeviceIds = [];
+
+  for (const batch of chunk(targets, 500)) {
+    try {
+      const response = await messaging().sendEachForMulticast({
+        tokens: batch.map((d) => d.fcmToken),
+        notification: { title, body },
+        data: payload,
+        android: androidConfig(),
+        apns: {
+          headers: { 'apns-priority': '10' },
+          payload: { aps: { sound: 'default', badge: 1, 'content-available': 0 } },
+        },
+      });
+      successCount += response.successCount;
+      failureCount += response.failureCount;
+      response.responses.forEach((r, i) => {
+        if (r.success) {
+          sentDeviceIds.push(batch[i].id);
+        } else if (r.error && DEAD_TOKEN_CODES.has(r.error.code)) {
+          deadTokenDeviceIds.push(batch[i].id);
+        }
+      });
+    } catch (err) {
+      failureCount += batch.length;
+      console.error('[push] device send failed:', err && err.message ? err.message : err);
+    }
+  }
+
+  if (deadTokenDeviceIds.length > 0) {
+    await prisma.device.updateMany({
+      where: { id: { in: deadTokenDeviceIds } },
+      data: { fcmToken: null },
+    });
+  }
+
+  return { successCount, failureCount, sentDeviceIds, deadTokenDeviceIds };
+}
+
 module.exports = {
   ANDROID_ALERT_CHANNEL,
+  sendToDeviceTokens,
+  uniqueTokenDevices,
   TOPIC_ALL,
   TOPIC_PREMIUM,
   TOPIC_FREE,

@@ -10,6 +10,7 @@ import '../theme/app_theme.dart';
 import '../widgets/account_status_bar.dart';
 import '../widgets/app_backdrop.dart';
 import '../widgets/channel_art.dart';
+import '../widgets/reminder_tap_host.dart';
 import 'desktop_payment.dart';
 import 'desktop_player.dart';
 import 'desktop_shimmer.dart';
@@ -161,6 +162,7 @@ class _DesktopShellState extends State<DesktopShell> {
         body: AppBackdrop.fill(
           child: Column(
             children: [
+              const ReminderTapHost(),
               if (!_fullscreen) const AccountStatusBar(),
               Expanded(
                 child: AnimatedSwitcher(
