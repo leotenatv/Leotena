@@ -1,7 +1,7 @@
 name: leotena
 description: Leotena — Premium Android movies, series & live channels streaming app.
 publish_to: "none"
-version: 11.7.11+67
+version: 11.7.12+68
 
 environment:
   sdk: ">=3.0.0 <4.0.0"
