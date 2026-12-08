@@ -7,4 +7,7 @@
     <string name="zoom_fill">Jaza</string>
     <string name="zoom_stretched">Panua</string>
     <string name="zoom_contain">Kamili</string>
+    <string name="pick_quality">Chagua ubora</string>
+    <string name="player_chip_quality">Ubora: %1$s</string>
+    <string name="player_chip_quality_default">Ubora: 360p</string>
 </resources>

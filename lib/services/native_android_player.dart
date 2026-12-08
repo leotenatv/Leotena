@@ -15,10 +15,17 @@ class NativeAndroidPlayer {
   static bool get supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
+  /// Warms DNS + TCP + TLS for [url] in the native OkHttp pool before navigation.
+  static void preconnect(String url) {
+    final trimmed = url.trim();
+    if (!supported || trimmed.isEmpty) return;
+    _channel.invokeMethod<void>('preconnect', <String, dynamic>{'url': trimmed}).catchError((_) {});
+  }
+
   static Future<void> open({
     required PlaybackSource source,
     String audioLanguage = 'sw',
-    String defaultQuality = '480p',
+    String defaultQuality = '360p',
     String videoZoomMode = 'contain',
   }) async {
     if (!supported) return;

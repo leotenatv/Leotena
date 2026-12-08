@@ -60,11 +60,13 @@ class _DesktopPlayerPaneState extends State<DesktopPlayerPane> {
     }
   }
 
-  bool _directStream(PlaybackSource source) {
-    // ClearKey has the key in the app, so the browser player can unlock it.
-    // Widevine rows from the server have no license URL. The phone treats
-    // those as a normal stream, and this layout must do the same.
-    if (source.drm == ChannelDrm.clearkey && source.clearKey.trim().isNotEmpty) {
+  bool _directStream(PlaybackSource source, {required bool supportsClearKey}) {
+    // Windows libmpv does not support DASH ClearKey EME, so ClearKey stays on
+    // WebView2 + Shaka there. Android TV ExoPlayer has native hardware ClearKey.
+    // Widevine rows without a license URL are treated as clear streams.
+    if (!supportsClearKey &&
+        source.drm == ChannelDrm.clearkey &&
+        source.clearKey.trim().isNotEmpty) {
       return false;
     }
     final url = source.url.trim();
@@ -74,12 +76,12 @@ class _DesktopPlayerPaneState extends State<DesktopPlayerPane> {
 
   bool _usesEngine(PlaybackSource source) {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return false;
-    return _directStream(source);
+    return _directStream(source, supportsClearKey: false);
   }
 
   bool _usesExo(PlaybackSource source) {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
-    return _directStream(source);
+    return _directStream(source, supportsClearKey: true);
   }
 
   void _armRetry() {

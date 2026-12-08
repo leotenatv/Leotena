@@ -39,7 +39,7 @@ data class AudioTrack(
  * Kotlin owns all authority over these settings
  */
 data class PlayerConfig(
-    val selectedQuality: StreamQuality = StreamQuality.QUALITY_480P,
+    val selectedQuality: StreamQuality = StreamQuality.QUALITY_360P,
     val selectedAudioLanguage: String = "sw",
     val isABREnabled: Boolean = false,
     val availableQualities: List<StreamQuality> = listOf(

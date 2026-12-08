@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -25,15 +26,23 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.ghettodevelopers.leotena.domain.model.DrmData
+import com.ghettodevelopers.leotena.domain.model.DrmType
 import com.ghettodevelopers.leotena.domain.model.PlaybackState
+import com.ghettodevelopers.leotena.domain.model.StreamQuality
 import com.ghettodevelopers.leotena.domain.model.StreamSession
+import com.ghettodevelopers.leotena.player.FallbackStreamParser
+import com.ghettodevelopers.leotena.player.GatewayPlaybackResolver
 import com.ghettodevelopers.leotena.player.OrizonPlayerFactory
+import com.ghettodevelopers.leotena.player.OrizonStreamClient
 import com.ghettodevelopers.leotena.player.PlaybackPreferences
 import com.ghettodevelopers.leotena.player.StreamSessionBuilder
+import com.ghettodevelopers.leotena.player.StreamUrlClassifier
 import com.ghettodevelopers.leotena.player.WebViewEngine
-import org.json.JSONArray
+import java.util.concurrent.Executors
 
 /**
  * Orizon TV landscape player with format retry + WebView failover for gateway pages.
@@ -48,7 +57,9 @@ class OrizonPlayerActivity : AppCompatActivity() {
         private const val MAX_LIVE_EDGE_JUMPS = 6
         private const val MAX_NETWORK_RETRIES = 8
         private const val MAX_STALE_SEGMENT_RELOADS = 12
-        private const val STALE_SEGMENT_RELOAD_MS = 1_200L
+        private const val STALE_SEGMENT_RELOAD_MS = 450L
+        /** How long the chips / controls stay on screen after the last touch. */
+        private const val CONTROLS_TIMEOUT_MS = 3_000L
         /** Cycle order shown on the zoom chip. */
         private val ZOOM_MODES = listOf("normal", "fill", "stretched", "contain")
     }
@@ -57,15 +68,23 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private var webViewEngine: WebViewEngine? = null
     private lateinit var playerView: PlayerView
     private lateinit var webContainer: FrameLayout
+    private lateinit var chipsContainer: View
+    private lateinit var loadingView: View
     private lateinit var zoomChip: LinearLayout
     private lateinit var zoomLabel: TextView
+    private lateinit var qualityChip: LinearLayout
+    private lateinit var qualityLabel: TextView
     private lateinit var factory: OrizonPlayerFactory
     private lateinit var session: StreamSession
+    /** Original embed URL kept for WebView failover after the gateway was resolved for Exo. */
+    private var gatewayFallbackUrl: String = ""
     private var playbackPreferences = PlaybackPreferences.current()
     private var zoomMode: String = "contain"
+    private var selectedQuality: StreamQuality = StreamQuality.QUALITY_360P
+    private val hideChipsRunnable = Runnable { hideChips() }
 
     private val formatQueue = ArrayDeque<OrizonPlayerFactory.Format>()
-    private val fallbackUrls = ArrayDeque<String>()
+    private val fallbackSessions = ArrayDeque<StreamSession>()
     private var handlingError = false
     private var activeFormat = OrizonPlayerFactory.Format.HLS
     private var playbackProven = false
@@ -75,6 +94,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private var networkRetries = 0
     private var staleSegmentReloads = 0
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val resolveExecutor = Executors.newSingleThreadExecutor()
     private var audioFallbackApplied = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,7 +122,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
             return
         }
 
-        parseFallbackUrls(extras.getString("fallbackStreamsJson"))
+        parseFallbackStreams(extras.getString("fallbackStreamsJson"))
         playbackPreferences = readPlaybackPreferences(extras)
         PlaybackPreferences.update(
             dataSaver = playbackPreferences.dataSaver,
@@ -112,15 +132,34 @@ class OrizonPlayerActivity : AppCompatActivity() {
         factory = OrizonPlayerFactory(this)
         playerView = findViewById(R.id.player_view)
         webContainer = findViewById(R.id.webview_container)
+        chipsContainer = findViewById(R.id.player_chips)
+        loadingView = findViewById(R.id.player_loading)
         zoomChip = findViewById(R.id.zoom_chip)
         zoomLabel = findViewById(R.id.zoom_label)
+        qualityChip = findViewById(R.id.quality_chip)
+        qualityLabel = findViewById(R.id.quality_label)
+        selectedQuality = PlaybackPreferences.parseQuality(playbackPreferences.defaultQuality)
+        refreshQualityChip()
+        qualityChip.setOnClickListener { showQualityDialog() }
         zoomMode = normalizeZoomMode(playbackPreferences.videoZoomMode)
         applyZoomMode(zoomMode, announce = false)
         zoomChip.setOnClickListener { cycleZoom() }
         playerView.setKeepContentOnPlayerReset(true)
-        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+        // Always show a spinner while preparing: WHEN_PLAYING stays black if DRM / keys never
+        // reach STATE_BUFFERING.
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
         playerView.keepScreenOn = true
-        playerView.controllerAutoShow = true
+        // Controls (Media3 bar + quality / zoom chips) stay hidden until the user touches the
+        // screen, then fade out again after CONTROLS_TIMEOUT_MS.
+        playerView.controllerAutoShow = false
+        playerView.controllerShowTimeoutMs = CONTROLS_TIMEOUT_MS.toInt()
+        playerView.controllerHideOnTouch = true
+        playerView.hideController()
+        playerView.setControllerVisibilityListener(
+            PlayerView.ControllerVisibilityListener { visibility ->
+                if (visibility == View.VISIBLE) showChips() else hideChips()
+            },
+        )
         playerView.setShowPreviousButton(false)
         playerView.setShowNextButton(false)
         playerView.setShowFastForwardButton(false)
@@ -143,25 +182,174 @@ class OrizonPlayerActivity : AppCompatActivity() {
             },
         )
 
-        val classified = factory.lockedFormat(session.mpdUrl) ?: factory.classify(session.mpdUrl)
-        Log.i(TAG, "open classified=$classified url=${safeUrlForLogs(session.mpdUrl)}")
-        if (classified == OrizonPlayerFactory.Format.GATEWAY) {
-            startWebView()
+        // Draw the player screen (black + spinner) now; build ExoPlayer / DRM and start loading
+        // on the next loop turn so the window appears instantly.
+        mainHandler.post { startInitialPlayback() }
+    }
+
+    private fun showLoading() {
+        if (::loadingView.isInitialized) loadingView.visibility = View.VISIBLE
+    }
+
+    private fun hideLoading() {
+        if (::loadingView.isInitialized) loadingView.visibility = View.GONE
+    }
+
+    /**
+     * Picks the right route for whatever link we were given:
+     * - embed / gateway page → resolve to a real manifest, then ExoPlayer (WebView as failover)
+     * - no file extension (IPTV panel, tokenised CDN, `?id=` endpoint) → sniff the format first
+     * - HLS / DASH / MPEG-TS / MP4 … → ExoPlayer directly
+     */
+    private fun startInitialPlayback() {
+        if (isFinishing) return
+        showLoading()
+        val url = session.mpdUrl
+        OrizonStreamClient.preconnect(url)
+        val classified = factory.lockedFormat(url) ?: factory.classify(url)
+        Log.i(TAG, "open classified=$classified url=${safeUrlForLogs(url)}")
+        if (classified == OrizonPlayerFactory.Format.GATEWAY || StreamUrlClassifier.needsWebPlayer(url)) {
+            resolveGatewayThenPlay()
+        } else if (factory.needsProbe(url)) {
+            // Pre-build ExoPlayer while the network format probe runs in parallel.
+            try {
+                ensurePlayer()
+            } catch (e: Exception) {
+                Log.w(TAG, "pre-create player failed: ${e.message}")
+            }
+            factory.detectFormatAsync(session) { sniffed ->
+                if (isFinishing) return@detectFormatAsync
+                Log.i(TAG, "sniffed format=$sniffed url=${safeUrlForLogs(session.mpdUrl)}")
+                val format = if (sniffed == OrizonPlayerFactory.Format.GATEWAY) {
+                    OrizonPlayerFactory.Format.HLS
+                } else {
+                    sniffed
+                }
+                enqueueFormats(format)
+                startExo(format)
+            }
         } else {
             enqueueFormats(classified)
             startExo(classified)
         }
     }
 
+    /** Embed / gateway page: resolve player.php JSON / HTML → ExoPlayer. WebView is the failover. */
+    private fun resolveGatewayThenPlay() {
+        gatewayFallbackUrl = session.mpdUrl
+        Log.i(TAG, "gateway resolve… url=${safeUrlForLogs(session.mpdUrl)}")
+        // Build the player while the network resolve runs so Exo is ready the moment the
+        // stream URL arrives.
+        mainHandler.post {
+            if (!isFinishing && player == null && webViewEngine == null) {
+                try {
+                    ensurePlayer()
+                } catch (e: Exception) {
+                    Log.w(TAG, "pre-create player failed: ${e.message}")
+                }
+            }
+        }
+        val snapshot = session
+        resolveExecutor.execute {
+            val resolved = try {
+                GatewayPlaybackResolver.resolve(snapshot)
+            } catch (e: Exception) {
+                Log.w(TAG, "gateway resolve failed: ${e.message}")
+                null
+            }
+            mainHandler.post {
+                if (isFinishing) return@post
+                if (resolved != null && resolved.streamUrl.isNotBlank()) {
+                    session = GatewayPlaybackResolver.toStreamSession(snapshot, resolved)
+                    OrizonStreamClient.preconnect(session.mpdUrl)
+                    val format = factory.lockedFormat(session.mpdUrl) ?: factory.classify(session.mpdUrl)
+                    val playFormat = if (format == OrizonPlayerFactory.Format.GATEWAY) {
+                        if (resolved.isHls) OrizonPlayerFactory.Format.HLS else OrizonPlayerFactory.Format.DASH
+                    } else {
+                        format
+                    }
+                    Log.i(TAG, "gateway resolved drm=${session.drmType} → Exo format=$playFormat")
+                    enqueueFormats(playFormat)
+                    startExo(playFormat)
+                } else {
+                    Log.w(TAG, "gateway resolve empty → WebView fallback")
+                    startWebView()
+                }
+            }
+        }
+    }
+
     private fun readPlaybackPreferences(extras: Bundle): PlaybackPreferences {
         val dataSaver = extras.getBoolean("dataSaver")
-        val defaultQuality = extras.getString("defaultQuality")?.trim().orEmpty().ifEmpty { "480p" }
+        val defaultQuality = extras.getString("defaultQuality")?.trim().orEmpty().ifEmpty { "360p" }
         val zoom = extras.getString("videoZoomMode")?.lowercase()?.trim().orEmpty().ifEmpty { "contain" }
         return PlaybackPreferences(
             dataSaver = dataSaver,
             defaultQuality = defaultQuality,
             videoZoomMode = zoom,
         )
+    }
+
+    private fun refreshQualityChip() {
+        if (!::qualityLabel.isInitialized) return
+        qualityLabel.text = getString(R.string.player_chip_quality, selectedQuality.label)
+    }
+
+    private fun showQualityDialog() {
+        if (isFinishing) return
+        val qualities = listOf(
+            StreamQuality.AUTO,
+            StreamQuality.QUALITY_240P,
+            StreamQuality.QUALITY_360P,
+            StreamQuality.QUALITY_480P,
+            StreamQuality.QUALITY_720P,
+            StreamQuality.QUALITY_1080P,
+        )
+        val initial = qualities.indexOf(selectedQuality).let { if (it >= 0) it else 0 }
+        try {
+            AlertDialog.Builder(this, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert)
+                .setTitle(R.string.pick_quality)
+                .setSingleChoiceItems(
+                    qualities.map { it.label }.toTypedArray(),
+                    initial,
+                ) { d, which ->
+                    val q = qualities.getOrNull(which) ?: return@setSingleChoiceItems
+                    applyQuality(q)
+                    d.dismiss()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        } catch (e: Exception) {
+            Log.e(TAG, "showQualityDialog", e)
+        }
+    }
+
+    private fun applyQuality(quality: StreamQuality) {
+        selectedQuality = quality
+        playbackPreferences = PlaybackPreferences.fromQuality(
+            quality,
+            dataSaver = playbackPreferences.dataSaver,
+        ).copy(videoZoomMode = zoomMode)
+        PlaybackPreferences.update(
+            dataSaver = playbackPreferences.dataSaver,
+            defaultQuality = playbackPreferences.defaultQuality,
+            videoZoomMode = zoomMode,
+        )
+        refreshQualityChip()
+        val exo = player
+        if (exo != null) {
+            val selector = exo.trackSelector as? DefaultTrackSelector
+            if (selector != null) {
+                selector.parameters = selector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(Int.MAX_VALUE, playbackPreferences.maxVideoHeight())
+                    .setForceHighestSupportedBitrate(false)
+                    .build()
+            }
+            exo.playWhenReady = true
+        }
+        webViewEngine?.setQuality(quality, fromUser = true)
+        Log.i(TAG, "quality → ${quality.label}")
     }
 
     private fun normalizeZoomMode(raw: String): String {
@@ -223,38 +411,48 @@ class OrizonPlayerActivity : AppCompatActivity() {
         formatQueue.addAll(rest)
     }
 
+    /** Builds ExoPlayer once (renderers, track selector, load control) and attaches the view. */
+    private fun ensurePlayer(): ExoPlayer {
+        player?.let { return it }
+        val created = factory.createPlayer(
+            session.preferredAudioLanguage,
+            playbackPreferences,
+        )
+        created.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // Media3 draws its own buffering spinner from here on: avoid two circles.
+                if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) {
+                    hideLoading()
+                }
+                if (playbackState == Player.STATE_READY) {
+                    playbackProven = true
+                    sameFormatRetries = 0
+                    playlistResetReloads = 0
+                    liveEdgeJumps = 0
+                    networkRetries = 0
+                    staleSegmentReloads = 0
+                    formatQueue.clear()
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                ensureAudioTrack(created, tracks)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                handlePlaybackError(error)
+            }
+        })
+        player = created
+        playerView.player = created
+        return created
+    }
+
     private fun startExo(format: OrizonPlayerFactory.Format, soft: Boolean = false) {
         handlingError = false
         activeFormat = format
         try {
-            val exo = player ?: factory.createPlayer(
-                session.preferredAudioLanguage,
-                playbackPreferences,
-            ).also { created ->
-                created.addListener(object : Player.Listener {
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (playbackState == Player.STATE_READY) {
-                            playbackProven = true
-                            sameFormatRetries = 0
-                            playlistResetReloads = 0
-                            liveEdgeJumps = 0
-                            networkRetries = 0
-                            staleSegmentReloads = 0
-                            formatQueue.clear()
-                        }
-                    }
-
-                    override fun onTracksChanged(tracks: Tracks) {
-                        ensureAudioTrack(created, tracks)
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        handlePlaybackError(error)
-                    }
-                })
-                player = created
-                playerView.player = created
-            }
+            val exo = ensurePlayer()
             playerView.visibility = View.VISIBLE
             webContainer.visibility = View.GONE
             if (!soft && exo.mediaItemCount > 0) {
@@ -270,7 +468,19 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     private fun startWebView() {
         handlingError = false
-        Log.i(TAG, "failover → WebView url=${safeUrlForLogs(session.mpdUrl)}")
+        // Prefer the original embed URL for the in-page player; the resolved manifest is for Exo only.
+        val webSession = if (gatewayFallbackUrl.isNotBlank() && session.mpdUrl != gatewayFallbackUrl) {
+            session.copy(
+                mpdUrl = gatewayFallbackUrl,
+                licenseUrl = "",
+                drmType = DrmType.NONE,
+                drmData = DrmData(headers = null),
+            )
+        } else {
+            session
+        }
+        Log.i(TAG, "failover → WebView url=${safeUrlForLogs(webSession.mpdUrl)}")
+        hideLoading()
         try {
             playerView.player = null
             player?.release()
@@ -288,7 +498,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
                     showUnavailableAndFinish()
                 },
             )
-            engine.initialize(session)
+            engine.initialize(webSession)
             val web = engine.getWebView()
             if (web != null) {
                 (web.parent as? ViewGroup)?.removeView(web)
@@ -330,7 +540,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
         }
         if (isNetworkFailure(error) && networkRetries < MAX_NETWORK_RETRIES) {
             networkRetries += 1
-            val delayMs = (1_500L * networkRetries).coerceAtMost(10_000L)
+            val delayMs = (600L * networkRetries).coerceAtMost(6_000L)
             handlingError = true
             Log.w(TAG, "No network — retry $networkRetries in ${delayMs}ms (${error.cause?.message})")
             mainHandler.postDelayed({
@@ -473,21 +683,22 @@ class OrizonPlayerActivity : AppCompatActivity() {
                 return
             }
         }
-        val nextUrl = fallbackUrls.removeFirstOrNull()
-        if (nextUrl != null) {
-            Log.w(TAG, "retry fallback url=${safeUrlForLogs(nextUrl)}")
-            session = session.copy(mpdUrl = nextUrl)
-            val classified = factory.lockedFormat(nextUrl) ?: factory.classify(nextUrl)
-            if (classified == OrizonPlayerFactory.Format.GATEWAY) {
-                startWebView()
-            } else {
-                enqueueFormats(classified)
-                startExo(classified)
+        val next = fallbackSessions.removeFirstOrNull()
+        if (next != null) {
+            Log.w(TAG, "retry fallback url=${safeUrlForLogs(next.mpdUrl)}")
+            session = next
+            gatewayFallbackUrl = ""
+            player?.let {
+                it.stop()
+                it.clearMediaItems()
             }
+            startInitialPlayback()
             return
         }
+        // WebView failover: after a failed Exo on a resolved gateway, or for links whose format
+        // could not be established.
         if (webViewEngine == null &&
-            factory.classify(session.mpdUrl) == OrizonPlayerFactory.Format.GATEWAY
+            (gatewayFallbackUrl.isNotBlank() || (locked == null && !playbackProven))
         ) {
             startWebView()
             return
@@ -495,18 +706,47 @@ class OrizonPlayerActivity : AppCompatActivity() {
         showUnavailableAndFinish()
     }
 
-    private fun parseFallbackUrls(json: String?) {
+    private fun parseFallbackStreams(json: String?) {
         if (json.isNullOrBlank()) return
         try {
-            val arr = JSONArray(json)
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val url = obj.optString("url").trim()
-                if (url.isNotEmpty() && url != session.mpdUrl) fallbackUrls.add(url)
-            }
+            FallbackStreamParser.parse(json, session)
+                .filter { it.mpdUrl != session.mpdUrl }
+                .forEach { fallbackSessions.add(it) }
         } catch (e: Exception) {
             Log.w(TAG, "fallbackStreamsJson parse failed", e)
         }
+    }
+
+    /** Any touch or key press reveals the chips (works for Exo and WebView); they auto-hide again. */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) showChips()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN) showChips()
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun showChips() {
+        if (!::chipsContainer.isInitialized) return
+        mainHandler.removeCallbacks(hideChipsRunnable)
+        chipsContainer.animate().cancel()
+        if (chipsContainer.visibility != View.VISIBLE) {
+            chipsContainer.alpha = 0f
+            chipsContainer.visibility = View.VISIBLE
+        }
+        chipsContainer.animate().alpha(1f).setDuration(150L).start()
+        mainHandler.postDelayed(hideChipsRunnable, CONTROLS_TIMEOUT_MS)
+    }
+
+    private fun hideChips() {
+        if (!::chipsContainer.isInitialized) return
+        mainHandler.removeCallbacks(hideChipsRunnable)
+        chipsContainer.animate().cancel()
+        chipsContainer.animate().alpha(0f).setDuration(200L).withEndAction {
+            chipsContainer.visibility = View.GONE
+        }.start()
     }
 
     override fun onPause() {
@@ -529,6 +769,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        resolveExecutor.shutdownNow()
         try {
             playerView.player = null
         } catch (_: Exception) {
@@ -586,6 +827,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     private fun showUnavailableAndFinish() {
         if (isFinishing) return
+        hideLoading()
         try {
             val msg = getString(R.string.channel_unavailable_message)
                 .ifBlank { "Channel haipatikani sasa." }

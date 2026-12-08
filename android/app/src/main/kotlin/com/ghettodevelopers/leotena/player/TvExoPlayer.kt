@@ -49,6 +49,8 @@ private class TvExoPlayerView(
         .inflate(R.layout.tv_exo_player, null) as PlayerView
     private val handler = Handler(Looper.getMainLooper())
     private val session: StreamSession
+    private val formatQueue = ArrayDeque<OrizonPlayerFactory.Format>()
+    private var activeFormat = OrizonPlayerFactory.Format.HLS
     private var released = false
     private var playingSent = false
     private var handling = false
@@ -69,6 +71,7 @@ private class TvExoPlayerView(
             putString("headersJson", params["headersJson"]?.toString().orEmpty())
             putString("audioLanguage", "sw")
         })
+        OrizonStreamClient.preconnect(session.mpdUrl)
         player.addListener(this)
         playerView.player = player
         playerView.setKeepContentOnPlayerReset(true)
@@ -80,7 +83,38 @@ private class TvExoPlayerView(
                 result.notImplemented()
             }
         }
-        startPlayback()
+        startInitialPlayback()
+    }
+
+    private fun startInitialPlayback() {
+        if (released) return
+        val url = session.mpdUrl
+        val classified = factory.lockedFormat(url) ?: factory.classify(url)
+        if (factory.needsProbe(url)) {
+            factory.detectFormatAsync(session) { sniffed ->
+                if (released) return@detectFormatAsync
+                val fmt = if (sniffed == OrizonPlayerFactory.Format.GATEWAY) {
+                    OrizonPlayerFactory.Format.HLS
+                } else {
+                    sniffed
+                }
+                enqueueFormats(fmt)
+                startPlayback(restart = false, format = fmt)
+            }
+        } else {
+            enqueueFormats(classified)
+            startPlayback(restart = false, format = classified)
+        }
+    }
+
+    private fun enqueueFormats(first: OrizonPlayerFactory.Format) {
+        formatQueue.clear()
+        if (factory.lockedFormat(session.mpdUrl) != null) return
+        listOf(
+            OrizonPlayerFactory.Format.HLS,
+            OrizonPlayerFactory.Format.DASH,
+            OrizonPlayerFactory.Format.PROGRESSIVE,
+        ).filter { it != first }.forEach { formatQueue.add(it) }
     }
 
     override fun getView(): View = playerView
@@ -103,6 +137,7 @@ private class TvExoPlayerView(
             networkRetries = 0
             staleSegmentReloads = 0
             hardReloads = 0
+            formatQueue.clear()
             return
         }
         if (playbackState == Player.STATE_BUFFERING && playingSent) {
@@ -135,21 +170,31 @@ private class TvExoPlayerView(
         if (factory.isHlsPlaylistReset(error) && playlistResetReloads < MAX_PLAYLIST_RESET_RELOADS) {
             playlistResetReloads += 1
             Log.w(TAG, "playlist restarted — reload $playlistResetReloads")
-            startPlayback(restart = true)
+            startPlayback(restart = true, format = activeFormat)
             return
         }
         if (isNetworkFailure(error) && networkRetries < MAX_NETWORK_RETRIES) {
             networkRetries += 1
-            val delayMs = (1_500L * networkRetries).coerceAtMost(8_000L)
+            val delayMs = (600L * networkRetries).coerceAtMost(5_000L)
             reloadSoon(delayMs, "network retry $networkRetries")
             return
+        }
+        // Before playing succeeded, try remaining candidate parsers (HLS/DASH/PROGRESSIVE)
+        // for extension-less IPTV links.
+        if (!playingSent) {
+            val nextFormat = formatQueue.removeFirstOrNull()
+            if (nextFormat != null) {
+                Log.w(TAG, "retry format=$nextFormat")
+                startPlayback(restart = true, format = nextFormat)
+                return
+            }
         }
         if (!playingSent && hardReloads >= MAX_HARD_RELOADS) {
             channel.invokeMethod("error", error.message ?: "Imeshindwa kucheza")
             return
         }
         hardReloads += 1
-        reloadSoon(1_200L, "reload $hardReloads")
+        reloadSoon(700L, "reload $hardReloads")
     }
 
     private val bufferWatchdog = Runnable {
@@ -158,17 +203,26 @@ private class TvExoPlayerView(
         recoverLiveEdge()
     }
 
-    private fun startPlayback(restart: Boolean = false) {
+    private fun startPlayback(
+        restart: Boolean = false,
+        format: OrizonPlayerFactory.Format = activeFormat,
+    ) {
         if (released) return
         handling = false
+        activeFormat = format
         try {
             if (restart && player.mediaItemCount > 0) {
                 player.stop()
                 player.clearMediaItems()
             }
-            factory.play(player, session)
+            factory.play(player, session, format)
         } catch (error: Exception) {
-            channel.invokeMethod("error", error.message ?: "Imeshindwa kucheza")
+            val nextFormat = if (!playingSent) formatQueue.removeFirstOrNull() else null
+            if (nextFormat != null) {
+                startPlayback(restart = true, format = nextFormat)
+            } else {
+                channel.invokeMethod("error", error.message ?: "Imeshindwa kucheza")
+            }
         }
     }
 
@@ -176,7 +230,7 @@ private class TvExoPlayerView(
         if (released) return
         if (liveEdgeJumps >= MAX_LIVE_EDGE_JUMPS) {
             liveEdgeJumps = 0
-            reloadSoon(800L, "live edge exhausted")
+            reloadSoon(500L, "live edge exhausted")
             return
         }
         liveEdgeJumps += 1
@@ -196,7 +250,7 @@ private class TvExoPlayerView(
         Log.w(TAG, reason)
         handler.postDelayed({
             if (released) return@postDelayed
-            startPlayback(restart = true)
+            startPlayback(restart = true, format = activeFormat)
         }, delayMs)
     }
 
@@ -239,8 +293,8 @@ private class TvExoPlayerView(
 
     companion object {
         private const val TAG = "TvExoPlayer"
-        private const val BUFFER_STALL_MS = 8_000L
-        private const val STALE_SEGMENT_RELOAD_MS = 1_200L
+        private const val BUFFER_STALL_MS = 6_000L
+        private const val STALE_SEGMENT_RELOAD_MS = 450L
         private const val MAX_LIVE_EDGE_JUMPS = 6
         private const val MAX_PLAYLIST_RESET_RELOADS = 8
         private const val MAX_NETWORK_RETRIES = 8

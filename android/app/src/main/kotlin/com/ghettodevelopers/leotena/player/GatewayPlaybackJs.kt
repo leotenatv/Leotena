@@ -372,7 +372,7 @@ object GatewayPlaybackJs {
               }
               window.__eaMaxOkoaApplyStartupDefault = function() {
                 if (window.__eaMaxUserQualityLocked || window.__eaMaxOkoaUserInitiated) return true;
-                if (window.__eaMaxOkoaLastApplied === '480') return true;
+                if (window.__eaMaxOkoaLastApplied === '360') return true;
                 if (window.__eaMaxStartupDefaultActive) return false;
                 window.__eaMaxStartupDefaultActive = true;
                 var tries = 0;
@@ -381,8 +381,8 @@ object GatewayPlaybackJs {
                     window.__eaMaxStartupDefaultActive = false;
                     return;
                   }
-                  if (applyOkoaQuality('480')) {
-                    window.__eaMaxOkoaLastApplied = '480';
+                  if (applyOkoaQuality('360')) {
+                    window.__eaMaxOkoaLastApplied = '360';
                     window.__eaMaxStartupDefaultActive = false;
                     return;
                   }
@@ -401,7 +401,7 @@ object GatewayPlaybackJs {
                 userInitiated = !!userInitiated;
                 if (!userInitiated) {
                   if (window.__eaMaxUserQualityLocked) return true;
-                  window.__eaMaxOkoaLastMode = String(mode || '480');
+                  window.__eaMaxOkoaLastMode = String(mode || '360');
                   return window.__eaMaxOkoaApplyStartupDefault();
                 }
                 window.__eaMaxUserQualityLocked = true;

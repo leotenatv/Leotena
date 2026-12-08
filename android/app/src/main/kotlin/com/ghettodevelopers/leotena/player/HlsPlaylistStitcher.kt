@@ -34,10 +34,33 @@ object HlsPlaylistStitcher {
         }
     }
 
+    private val BINARY_SEGMENT_EXTENSIONS = setOf(
+        "ts", "m4s", "m4v", "m4a", "mp4", "aac", "mp3", "mkv", "webm",
+        "key", "mpd", "jpg", "jpeg", "png", "webp", "vtt", "srt", "cmfv", "cmfa",
+    )
+
     fun maybeRewrite(response: Response): Response {
+        if (!response.isSuccessful) return response
+        if (!response.request.method.equals("GET", ignoreCase = true)) return response
         val body = response.body ?: return response
         val contentLength = body.contentLength()
         if (contentLength > MAX_PLAYLIST_CHARS) return response
+
+        // Fast-path: never peek binary media segments, DASH manifests, keys, or raw video streams.
+        val contentType = response.header("Content-Type").orEmpty().lowercase()
+        if (contentType.startsWith("video/") ||
+            contentType.startsWith("audio/") ||
+            contentType.startsWith("image/") ||
+            contentType.contains("octet-stream") ||
+            contentType.contains("dash+xml") ||
+            contentType.contains("mp2t") ||
+            contentType.contains("json")
+        ) {
+            return response
+        }
+        val ext = StreamUrlClassifier.pathExtension(response.request.url.toString())
+        if (ext in BINARY_SEGMENT_EXTENSIONS) return response
+
         val prefix = try {
             val peeked = body.source().peek()
             peeked.request(48)

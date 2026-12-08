@@ -57,11 +57,11 @@ class _DesktopMpvPlayerState extends State<DesktopMpvPlayer> {
         _stall = null;
         return;
       }
-      _stall ??= Timer(const Duration(seconds: 5), () {
+      _stall ??= Timer(const Duration(seconds: 4), () {
         _unstick();
       });
     }));
-    _watchdog = Timer(const Duration(seconds: 25), () {
+    _watchdog = Timer(const Duration(seconds: 18), () {
       if (!_pictured) _report('Imeshindwa kucheza');
     });
     _open();
@@ -71,9 +71,9 @@ class _DesktopMpvPlayerState extends State<DesktopMpvPlayer> {
     final url = widget.source.url.trim();
     if (url.isEmpty || _closed) return;
     try {
+      preconnectLocalPlayback(url);
       MediaKit.ensureInitialized();
-      final headers = mergePlaybackHeaders(url);
-      headers.remove('Connection');
+      final headers = sanitizeTransportHeaders(mergePlaybackHeaders(url));
       await _applyEngineOptions(headers);
       if (_closed) return;
       final played = await _playbackUrl(url);
@@ -98,30 +98,37 @@ class _DesktopMpvPlayerState extends State<DesktopMpvPlayer> {
       }
     }
 
-    // A live playlist only has a few segments ahead. Waiting to fill a long
-    // cache leaves the picture paused, because that much video does not exist
-    // yet. Start a few segments behind the edge and keep playing.
+    // Fast startup + smooth buffer cushion + GPU decode:
+    // - Lower probesize / analyzeduration cuts live MPEG-TS/HLS first-frame wait from ~5s to ~1s.
+    // - Smaller stream-buffer-size (512KiB vs 4MiB) feeds the demuxer immediately.
+    // - hwdec=auto-safe + framedrop=vo eliminates software-decode frame scratches & A/V drift.
+    // - cache-pause=yes with cache-pause-initial=no starts instantly while cleanly re-cushioning
+    //   1.2s on a true network drop instead of playing starved/scratched frames.
     await set('load-unsafe-playlists', 'yes');
     await set('ytdl', 'no');
-    await set('network-timeout', '60');
+    await set('hwdec', 'auto-safe');
+    await set('network-timeout', '45');
     await set('cache', 'yes');
     await set('cache-on-disk', 'no');
-    await set('cache-secs', '8');
-    await set('demuxer-readahead-secs', '8');
+    await set('cache-secs', '15');
+    await set('demuxer-readahead-secs', '12');
     await set('demuxer-max-bytes', '64MiB');
-    await set('demuxer-max-back-bytes', '8MiB');
-    await set('cache-pause', 'no');
+    await set('demuxer-max-back-bytes', '12MiB');
+    await set('cache-pause', 'yes');
     await set('cache-pause-initial', 'no');
+    await set('cache-pause-wait', '1.2');
     await set('demuxer-cache-wait', 'no');
+    await set('demuxer-lavf-probesize', '1048576');
+    await set('demuxer-lavf-analyzeduration', '1.2');
     await set('hr-seek', 'no');
     await set('hr-seek-framedrop', 'no');
-    await set('framedrop', 'no');
+    await set('framedrop', 'vo');
     await set('video-sync', 'audio');
     await set('interpolation', 'no');
-    await set('audio-buffer', '1');
+    await set('audio-buffer', '0.4');
     await set('audio-pitch-correction', 'no');
     await set('audio-exclusive', 'no');
-    await set('stream-buffer-size', '4MiB');
+    await set('stream-buffer-size', '512KiB');
     await set(
       'demuxer-lavf-o-add',
       'live_start_index=-3,fflags=+discardcorrupt+genpts',

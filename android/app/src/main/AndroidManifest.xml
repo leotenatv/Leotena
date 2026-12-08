@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Lets the integrity check see whether a VPN (used by traffic-capture apps) is active. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
@@ -7,15 +8,15 @@
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
 
-    <!-- Keep Play device coverage wide — player/PiP/landscape must not exclude cars/tablets. -->
-    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <uses-feature android:name="android.software.leanback" android:required="false" />
-    <uses-feature android:name="android.hardware.faketouch" android:required="false" />
-    <uses-feature android:name="android.hardware.telephony" android:required="false" />
-    <uses-feature android:name="android.hardware.wifi" android:required="false" />
-    <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
-    <uses-feature android:name="android.hardware.screen.landscape" android:required="false" />
-    <uses-feature android:name="android.software.picture_in_picture" android:required="false" />
+    <!-- Keep Play device coverage wide. tools:node=replace beats any library that marks these required. -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" tools:node="replace" />
+    <uses-feature android:name="android.software.leanback" android:required="false" tools:node="replace" />
+    <uses-feature android:name="android.hardware.faketouch" android:required="false" tools:node="replace" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" tools:node="replace" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" tools:node="replace" />
+    <uses-feature android:name="android.hardware.screen.portrait" android:required="false" tools:node="replace" />
+    <uses-feature android:name="android.hardware.screen.landscape" android:required="false" tools:node="replace" />
+    <uses-feature android:name="android.software.picture_in_picture" android:required="false" tools:node="replace" />
 
     <application
         android:label="Leotena"
@@ -57,10 +58,11 @@
                 <category android:name="android.intent.category.DEFAULT"/>
             </intent-filter>
         </activity>
+        <!-- No manifest screenOrientation — sensorLandscape implies required landscape HW and
+             Play filters Phone/Tablet/Desktop/XR. Orientation is locked in OrizonPlayerActivity. -->
         <activity
             android:name=".OrizonPlayerActivity"
             android:exported="false"
-            android:screenOrientation="sensorLandscape"
             android:theme="@style/NativePlayerTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:supportsPictureInPicture="false"

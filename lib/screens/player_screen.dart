@@ -39,7 +39,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   double _position = 0;
   double _duration = 0;
   String _lang = 'sw';
-  String _quality = '480p';
+  String _quality = '360p';
   String _zoomMode = 'contain';
   static const _zoomModes = <String>['normal', 'fill', 'stretched', 'contain'];
   static const _zoomLabels = <String, String>{
@@ -130,7 +130,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       await NativeAndroidPlayer.open(
         source: src,
         audioLanguage: _lang,
-        defaultQuality: 'Auto',
+        defaultQuality: '360p',
         videoZoomMode: _zoomMode,
       );
     } catch (_) {
@@ -180,7 +180,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _position = 0;
       _duration = 0;
       _lang = 'sw';
-      _quality = '480p';
+      _quality = '360p';
       _qualities = _defaultQualities;
       _languages = _defaultLanguages;
       _playerError = null;
@@ -203,7 +203,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (_defaultsApplied) return;
     _defaultsApplied = true;
     await _streamController.setLanguage('sw');
-    await _streamController.setQuality('480p');
+    await _streamController.setQuality('360p');
     await _streamController.setZoom(_zoomMode);
   }
 
@@ -1106,13 +1106,13 @@ class QualityPickerSheet extends StatelessWidget {
                   Text('Badili Ubora', style: AppTheme.heading(19)),
                   const SizedBox(height: 4),
                   Text(
-                    'Chaguo-msingi ni 480p — uwiano mzuri wa ubora na kasi',
+                    'Chaguo-msingi ni 360p — kuanza haraka na sauti safi',
                     style: AppTheme.body(12, color: AppColors.textHint, weight: FontWeight.w600),
                   ),
                   const SizedBox(height: 16),
                   ...qualities.map((q) {
                     final active = q == selected;
-                    final isDefault = q == '480p';
+                    final isDefault = q == '360p';
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: Material(

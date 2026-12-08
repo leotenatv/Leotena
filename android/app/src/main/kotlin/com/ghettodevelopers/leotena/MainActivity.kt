@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
+import com.ghettodevelopers.leotena.player.OrizonStreamClient
 import com.ghettodevelopers.leotena.player.PlaybackPreferences
 import com.ghettodevelopers.leotena.player.TvExoPlayerFactory
 import io.flutter.embedding.android.FlutterActivity
@@ -99,8 +100,11 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
                         try {
+                            val streamUrl = args["url"]?.toString().orEmpty()
+                            // Warm DNS + TCP + TLS while the player Activity launches.
+                            if (streamUrl.isNotBlank()) OrizonStreamClient.preconnect(streamUrl)
                             val intent = Intent(this, OrizonPlayerActivity::class.java)
-                            intent.putExtra("url", args["url"]?.toString().orEmpty())
+                            intent.putExtra("url", streamUrl)
                             intent.putExtra("licenseUrl", args["licenseUrl"]?.toString().orEmpty())
                             intent.putExtra("token", args["token"]?.toString().orEmpty())
                             intent.putExtra(
@@ -114,6 +118,11 @@ class MainActivity : FlutterActivity() {
                             ).firstOrNull { !it.isNullOrBlank() }.orEmpty()
                             intent.putExtra("clearKeyHex", mergedClearKey)
                             intent.putExtra("headersJson", args["headersJson"]?.toString().orEmpty())
+                            intent.putExtra("playbackEngine", args["playbackEngine"]?.toString().orEmpty())
+                            intent.putExtra(
+                                "fallbackStreamsJson",
+                                args["fallbackStreamsJson"]?.toString().orEmpty(),
+                            )
                             intent.putExtra(
                                 "audioLanguage",
                                 args["audioLanguage"]?.toString().orEmpty().ifEmpty { "sw" },
@@ -125,7 +134,7 @@ class MainActivity : FlutterActivity() {
                             )
                             intent.putExtra(
                                 "defaultQuality",
-                                args["defaultQuality"]?.toString().orEmpty().ifEmpty { "480p" },
+                                args["defaultQuality"]?.toString().orEmpty().ifEmpty { "360p" },
                             )
                             intent.putExtra(
                                 "videoZoomMode",
@@ -143,6 +152,11 @@ class MainActivity : FlutterActivity() {
                             )
                         }
                     }
+                    "preconnect" -> {
+                        val url = call.argument<String>("url").orEmpty()
+                        if (url.isNotBlank()) OrizonStreamClient.preconnect(url)
+                        result.success(null)
+                    }
                     "syncPlaybackPreferences" -> {
                         @Suppress("UNCHECKED_CAST")
                         val args = call.arguments as? Map<String, Any?>
@@ -153,7 +167,7 @@ class MainActivity : FlutterActivity() {
                         PlaybackPreferences.update(
                             dataSaver = args["dataSaver"] == true ||
                                 args["dataSaver"]?.toString()?.equals("true", ignoreCase = true) == true,
-                            defaultQuality = args["defaultQuality"]?.toString().orEmpty().ifEmpty { "480p" },
+                            defaultQuality = args["defaultQuality"]?.toString().orEmpty().ifEmpty { "360p" },
                             videoZoomMode = args["videoZoomMode"]?.toString().orEmpty().ifEmpty { "contain" },
                         )
                         result.success(null)

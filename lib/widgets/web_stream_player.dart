@@ -100,14 +100,17 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
   @override
   void initState() {
     super.initState();
-    final windowsMedia = !kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.windows &&
+    final useLocalProxy = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.iOS) &&
         _isMediaStream;
-    if (!windowsMedia) {
+    if (!useLocalProxy) {
       _proxyReady = true;
       return;
     }
-    windowsPlaybackProxyOrigin().then((origin) {
+    preconnectLocalPlayback(widget.source.url.trim());
+    localPlaybackProxyOrigin().then((origin) {
       if (!mounted) return;
       setState(() {
         _proxyOrigin = origin;
@@ -199,7 +202,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
 
     final playerPage = _proxyOrigin == null
         ? null
-        : publishWindowsPlayer(_shakaHtml(widget.source, _proxyOrigin));
+        : publishLocalPlayer(_shakaHtml(widget.source, _proxyOrigin));
 
     return ColoredBox(
       color: Colors.black,
@@ -334,7 +337,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
           _onLanguages(const ['sw', 'en']);
           _onQualities(const ['360p', '480p', '720p', '1080p', 'Auto']);
           _onLanguageChanged('sw');
-          _onQualityChanged('480p');
+          _onQualityChanged('360p');
         },
         onReceivedError: (_, request, error) {
           final isMain = request.isForMainFrame ?? true;
@@ -579,7 +582,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
     try {
       var player = getShaka();
       var qualities = ['360p','480p','720p','1080p','Auto'];
-      var quality = activeQuality || '480p';
+      var quality = activeQuality || '360p';
       var lang = activeLanguage || 'sw';
       if (player) {
         var tracks = player.getVariantTracks() || [];
@@ -729,16 +732,16 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
     } catch (_) {}
   }
 
-  emitTracks('480p', 'sw');
+  emitTracks('360p', 'sw');
   // Apply defaults once Shaka exists.
   var waits = 0;
   var readyTimer = setInterval(function () {
     waits++;
     if (getShaka() || waits > 40) {
       clearInterval(readyTimer);
-      applyShakaQuality('480p');
+      applyShakaQuality('360p');
       applyLanguage('sw');
-      emitTracks('480p', 'sw');
+      emitTracks('360p', 'sw');
     }
   }, 250);
 
@@ -774,6 +777,12 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
     final referrerMeta = proxyOrigin == null
         ? ''
         : '<meta name="referrer" content="no-referrer">';
+    final streamOrigin = _pageOrigin(source.url);
+    final preconnectTag = (proxyOrigin == null &&
+            streamOrigin.startsWith('http') &&
+            !streamOrigin.contains('localhost'))
+        ? '<link rel="preconnect" href="$streamOrigin" crossorigin>'
+        : '';
 
     return '''
 <!doctype html>
@@ -782,11 +791,13 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
   $referrerMeta
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  $preconnectTag
   <style>
     html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
     video{position:fixed;inset:0;width:100vw;height:100vh;object-fit:contain;background:#000;pointer-events:none}
   </style>
-  <script src="https://cdn.jsdelivr.net/npm/shaka-player@4.16.12/dist/shaka-player.compiled.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/shaka-player@4.16.12/dist/shaka-player.compiled.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/shaka-player@4.16.12/dist/shaka-player.compiled.js';document.head.appendChild(s);"></script>
 </head>
 <body>
   <video id="video" autoplay playsinline webkit-playsinline muted poster=""></video>
@@ -804,7 +815,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
     let lastStateAt = 0;
     let started = false;
     let preferredLang = 'sw';
-    let preferredQuality = '480p';
+    let preferredQuality = '360p';
 
     function applyZoom(mode) {
       var m = (mode || 'contain').toLowerCase();
@@ -892,14 +903,14 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
     }
     function applyQuality(value) {
       if (!player) return false;
-      preferredQuality = value || '480p';
+      preferredQuality = value || '360p';
       if (preferredQuality === 'Auto') {
         player.configure({
           abr: { enabled: true, restrictions: { maxHeight: 1080 }, defaultBandwidthEstimate: 800000 }
         });
         return true;
       }
-      const target = parseInt(preferredQuality, 10) || 480;
+      const target = parseInt(preferredQuality, 10) || 360;
       // Lift any start-up height cap so 720p/1080p can be selected.
       player.configure({ abr: { enabled: false, restrictions: { maxHeight: 2160 } } });
       const pool = tracksForLang(preferredLang);
@@ -950,7 +961,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
       call('playerTracks', {
         qualities: ['360p','480p','720p','1080p','Auto'],
         languages: ['sw','en'],
-        activeQuality: '480p',
+        activeQuality: '360p',
         activeLanguage: 'sw'
       });
     }
@@ -967,13 +978,19 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
           if (request.uris && request.uris.length) {
             request.uris = request.uris.map(proxify);
           }
+          // When proxied, PlaybackProxy applies the full mobile/fallback header set upstream.
+          // When direct in a browser/WebView, NEVER attach forbidden headers (User-Agent,
+          // Referer, Origin, Sec-Fetch-*, Connection) or non-CORS-safelisted headers
+          // (X-Requested-With, Accept-Language) — they trigger CORS OPTIONS preflight 403s
+          // and double segment latency. Only pass explicit auth tokens when present.
+          if (proxyOrigin) return;
           var headers = requestHeaders || {};
           Object.keys(headers).forEach(function(name) {
             if (headers[name] == null) return;
             var lower = String(name).toLowerCase();
-            if (lower === 'user-agent' || lower === 'connection') return;
-            if (proxyOrigin && (lower === 'origin' || lower === 'referer')) return;
-            request.headers[name] = String(headers[name]);
+            if (lower === 'authorization' || lower === 'nv-authorizations') {
+              request.headers[name] = String(headers[name]);
+            }
           });
         });
         player.addEventListener('error', event => {
@@ -991,29 +1008,33 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
         player.configure({
           abr: {
             enabled: false,
-            defaultBandwidthEstimate: 1200000,
-            restrictions: { maxHeight: 480 }
+            defaultBandwidthEstimate: 900000,
+            restrictions: { maxHeight: 360 }
           },
           preferredAudioLanguage: 'sw',
           preferredTextLanguage: 'sw',
           streaming: {
-            rebufferingGoal: 2,
-            bufferingGoal: 12,
-            bufferBehind: 20,
+            rebufferingGoal: 0.8,
+            bufferingGoal: 14,
+            bufferBehind: 15,
+            smallGapLimit: 0.5,
+            jumpLargeGaps: true,
             stallEnabled: true,
-            stallThreshold: 0.5,
-            retryParameters: { maxAttempts: 6, baseDelay: 200, backoffFactor: 1.5, timeout: 12000 }
+            stallThreshold: 1.0,
+            stallSkip: 0.1,
+            ignoreTextStreamFailures: true,
+            useNativeHlsOnSafari: true,
+            retryParameters: { maxAttempts: 6, baseDelay: 150, backoffFactor: 1.4, timeout: 10000 }
           },
           manifest: {
-            retryParameters: { maxAttempts: 6, baseDelay: 150, backoffFactor: 1.4, timeout: 12000 }
+            retryParameters: { maxAttempts: 6, baseDelay: 120, backoffFactor: 1.4, timeout: 10000 }
           },
           drm: { clearKeys: $clearKeysJson }
         });
         await player.load(proxify($sourceJson));
         started = true;
         applyLanguage('sw');
-        applyQuality('480p');
-        // Allow picking higher ladders after the 480p start stick.
+        // Allow picking higher ladders after the fast 360p startup.
         try { player.configure({ abr: { restrictions: { maxHeight: 1080 } } }); } catch (_) {}
         emitTracks();
         emitState(true);

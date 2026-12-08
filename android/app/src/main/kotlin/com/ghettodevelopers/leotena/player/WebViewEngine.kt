@@ -28,7 +28,7 @@ class WebViewEngine(
     private var playbackStarted = false
     private var playbackApisInjected = false
     private var userPickedQuality = false
-    private var selectedQuality: StreamQuality = StreamQuality.QUALITY_480P
+    private var selectedQuality: StreamQuality = StreamQuality.QUALITY_360P
     private var preferredAudioLanguage = "sw"
     private var lastLoadedAudioLanguage = ""
     private var audioLanguageConfirmed = false
@@ -303,7 +303,7 @@ class WebViewEngine(
     }
 
     private fun applyQualityAfterPageLoad() {
-        val mode = if (userPickedQuality) qualityModeFor(selectedQuality) else "480"
+        val mode = if (userPickedQuality) qualityModeFor(selectedQuality) else "360"
         val fromUser = userPickedQuality
         Log.d(QUALITY_TAG, "applyQualityAfterPageLoad mode=$mode fromUser=$fromUser")
         applyQualityJs(mode, fromUser, scheduleRetries = true)

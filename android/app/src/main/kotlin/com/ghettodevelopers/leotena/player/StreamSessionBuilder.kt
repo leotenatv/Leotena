@@ -34,10 +34,17 @@ object StreamSessionBuilder {
 
         val headers = parseHeaders(headersJson)
 
-        // Backend sometimes ships keys without drmType — infer ClearKey when keys exist for manifests.
-        if (drmType == DrmType.NONE && clearKeyHex.isNotEmpty()) {
+        // Catalog often still says WIDEVINE (or nothing) with an empty license while ClearKey
+        // material is present. Prefer ClearKey over demoting to NONE.
+        val parsedClearKeys = parseClearKeysFromHex(clearKeyHex)
+        if (parsedClearKeys.isNotEmpty()) {
             val ul = url.lowercase()
-            if (ul.contains(".mpd") || ul.contains(".m3u8") || ul.contains(".m3u")) {
+            if (ul.contains(".mpd") ||
+                ul.contains(".m3u8") ||
+                ul.contains(".m3u") ||
+                ul.contains("manifest.php") ||
+                ul.contains("/api/channels/")
+            ) {
                 drmType = DrmType.CLEARKEY
             }
         }
@@ -46,13 +53,23 @@ object StreamSessionBuilder {
         if (drmType != DrmType.NONE && drmType != DrmType.CLEARKEY && licenseUrl.isEmpty()) {
             drmType = DrmType.NONE
         }
-        if (drmType == DrmType.CLEARKEY && parseClearKeysFromHex(clearKeyHex).isEmpty()) {
+        if (drmType == DrmType.CLEARKEY && parsedClearKeys.isEmpty()) {
             drmType = DrmType.NONE
         }
 
         val drmData = when (drmType) {
-            DrmType.CLEARKEY -> DrmData(keys = parseClearKeysFromHex(clearKeyHex), headers = null)
+            DrmType.CLEARKEY -> DrmData(keys = parsedClearKeys, headers = null)
             else -> DrmData(headers = null)
+        }
+
+        val gatewayPage = StreamUrlClassifier.needsWebPlayer(url)
+        val playbackEngine = b.getString("playbackEngine")?.trim().orEmpty().lowercase()
+        // Prefer ExoPlayer after the gateway resolves; WebView is the failover (or explicit choice).
+        val playerMode = when {
+            !gatewayPage -> PlayerMode.EXO
+            playbackEngine == "webview" || playbackEngine == "webplayer" || playbackEngine == "shaka" ->
+                PlayerMode.WEB
+            else -> PlayerMode.EXO
         }
 
         return StreamSession(
@@ -60,7 +77,7 @@ object StreamSessionBuilder {
             licenseUrl = licenseUrl,
             token = token,
             expiresAt = expiresAt,
-            playerMode = if (StreamUrlClassifier.shouldUseWebViewForUrl(url)) PlayerMode.WEB else PlayerMode.EXO,
+            playerMode = playerMode,
             drmType = drmType,
             drmData = drmData,
             trialRemaining = 999_999,
@@ -103,6 +120,9 @@ object StreamSessionBuilder {
         val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
         return b64.replace('+', '-').replace('/', '_').trimEnd('=')
     }
+
+    /** Parse kid:key / JSON clearkey payloads from PHP gateway pages. */
+    fun parseClearKeysFromGateway(raw: String): List<ClearKey> = parseClearKeysFromHex(raw)
 
     private fun parseClearKeysFromHex(raw: String): List<ClearKey> {
         if (raw.isEmpty()) return emptyList()

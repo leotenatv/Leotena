@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../models/models.dart';
+import '../player/playback_proxy_stub.dart'
+    if (dart.library.io) '../player/playback_proxy.dart';
+import '../services/native_android_player.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/account_status_bar.dart';
@@ -107,6 +110,8 @@ class _DesktopShellState extends State<DesktopShell> {
       if (context.read<AppState>().channelLocked(channel)) return;
     }
     if (!mounted) return;
+    NativeAndroidPlayer.preconnect(channel.url);
+    preconnectLocalPlayback(channel.url);
     context.read<AppState>().play(PlaybackSource.fromChannel(channel));
     setState(() => _watching = true);
   }

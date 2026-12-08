@@ -11,6 +11,9 @@ import '../widgets/channel_art.dart';
 import 'player_screen.dart';
 import 'search_screen.dart';
 import '../widgets/premium_lock_modal.dart';
+import '../services/native_android_player.dart';
+import '../player/playback_proxy_stub.dart'
+    if (dart.library.io) '../player/playback_proxy.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -74,6 +77,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _playMovie(Movie m) {
+    NativeAndroidPlayer.preconnect(m.url);
+    preconnectLocalPlayback(m.url);
     context.read<AppState>().play(PlaybackSource.fromMovie(m));
     PlayerScreen.open(context);
   }
@@ -93,6 +98,8 @@ class _HomeScreenState extends State<HomeScreen> {
       PremiumLockModal.show(context);
       return;
     }
+    NativeAndroidPlayer.preconnect(c.url);
+    preconnectLocalPlayback(c.url);
     state.play(PlaybackSource.fromChannel(c));
     PlayerScreen.open(context);
   }
