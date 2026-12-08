@@ -80,8 +80,8 @@ bool isGatewayUrl(String url) {
   if (_hasObviousM3u8(url) || _hasObviousMpd(url) || _hasObviousProgressive(url)) {
     return false;
   }
-  // manifest.php serves DASH XML; treat it as media, not a gateway page.
-  if (RegExp(r'/manifest\.php(\?|#|$)', caseSensitive: false).hasMatch(url)) {
+  // manifest.php serves DASH XML and stream.php serves HLS; treat them as media, not gateway pages.
+  if (RegExp(r'/(?:manifest|stream)\.php(\?|#|$)', caseSensitive: false).hasMatch(url)) {
     return false;
   }
   final u = url.toLowerCase();
@@ -90,6 +90,7 @@ bool isGatewayUrl(String url) {
   }
   return u.contains('/embed/') ||
       u.contains('/gateway/') ||
+      u.contains('/watch/') ||
       (u.contains('/stream/') && !_hasObviousM3u8(url) && !_hasObviousMpd(url)) ||
       (u.contains('/play/') && !_hasObviousM3u8(url) && !_hasObviousMpd(url)) ||
       u.contains('/player/');
@@ -106,7 +107,10 @@ StreamFormat detectStreamFormat(String url) {
       u.contains('/api/relay/')) {
     return StreamFormat.dash;
   }
-  if (_hasObviousM3u8(url) || u.contains('hls') || u.contains('/relay/m3u8')) {
+  if (_hasObviousM3u8(url) ||
+      RegExp(r'/stream\.php(\?|#|$)').hasMatch(u) ||
+      u.contains('hls') ||
+      u.contains('/relay/m3u8')) {
     return StreamFormat.hls;
   }
   if (_hasObviousProgressive(url)) {
@@ -130,10 +134,10 @@ bool useWebViewForUrl(String url) {
     return false;
   }
   if (isLikelyIptvLiveUrl(url)) return false;
-  if (RegExp(r'/manifest\.php(\?|#|$)', caseSensitive: false).hasMatch(url)) return false;
+  if (RegExp(r'/(?:manifest|stream)\.php(\?|#|$)', caseSensitive: false).hasMatch(url)) return false;
   final l = url.toLowerCase();
   if (l.contains('.php') || l.contains('.html') || l.contains('.htm')) return true;
-  if (l.contains('/embed/') || l.contains('/gateway/')) return true;
+  if (l.contains('/embed/') || l.contains('/gateway/') || l.contains('/watch/')) return true;
   if (l.contains('/player/') || l.contains('/play/')) return true;
   return false;
 }

@@ -29,6 +29,16 @@ object ManifestUrlExtractor {
                 return ManifestExtracted(u, isHls = false)
             }
         }
+        for (u in found) {
+            if ("""/stream\.php(\?|$|#)""".toRegex(RegexOption.IGNORE_CASE).containsMatchIn(u)) {
+                return ManifestExtracted(u, isHls = true)
+            }
+        }
+        for (u in found) {
+            if ("""/manifest\.php(\?|$|#)""".toRegex(RegexOption.IGNORE_CASE).containsMatchIn(u)) {
+                return ManifestExtracted(u, isHls = false)
+            }
+        }
         return null
     }
 

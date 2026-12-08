@@ -28,6 +28,7 @@ object PlaybackHttpHeaders {
 
     private val BARE_IP = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
     private val MANIFEST_PHP = Regex("""/manifest\.php(\?|#|$)""", RegexOption.IGNORE_CASE)
+    private val STREAM_PHP = Regex("""/stream\.php(\?|#|$)""", RegexOption.IGNORE_CASE)
 
     const val EXO_USER_AGENT = "ExoPlayer/2.19.1 (Linux;Android 13)"
     const val VLC_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
@@ -35,6 +36,10 @@ object PlaybackHttpHeaders {
     private fun isBareIp(host: String): Boolean = BARE_IP.matches(host)
 
     private fun isManifestPhp(url: String): Boolean = MANIFEST_PHP.containsMatchIn(url.trim())
+
+    private fun isStreamPhp(url: String): Boolean = STREAM_PHP.containsMatchIn(url.trim())
+
+    private fun isMediaPhp(url: String): Boolean = isManifestPhp(url) || isStreamPhp(url)
 
     /**
      * Direct playlists, files and IPTV panel links. Page headers (Origin, Referer of the
@@ -91,9 +96,9 @@ object PlaybackHttpHeaders {
             return headers
         }
 
-        // Tokenized CDN media (`tok_<jwt>`) and `manifest.php` DASH endpoints are media
+        // Tokenized CDN media (`tok_<jwt>`) and `manifest.php` / `stream.php` endpoints are media
         // requests, not HTML page navigations. Never attach Sec-Fetch-* or X-Requested-With.
-        if (CdnTokenHeaders.isTokenizedCdnUrl(trimmed) || isManifestPhp(trimmed)) {
+        if (CdnTokenHeaders.isTokenizedCdnUrl(trimmed) || isMediaPhp(trimmed)) {
             val tokenPair = CdnTokenHeaders.refererOriginForUrl(trimmed)
             val referer = tokenPair?.first ?: "$cdnOrigin/"
             val origin = tokenPair?.second ?: cdnOrigin
@@ -101,7 +106,7 @@ object PlaybackHttpHeaders {
                 "Referer" to referer,
                 "Origin" to origin,
                 "User-Agent" to PlayerRuntimeConfig.pageUserAgent,
-                "Accept" to if (isManifestPhp(trimmed)) {
+                "Accept" to if (isMediaPhp(trimmed)) {
                     "application/dash+xml,application/vnd.apple.mpegurl,*/*;q=0.8"
                 } else {
                     "*/*"
@@ -133,9 +138,10 @@ object PlaybackHttpHeaders {
 
     private fun isEmbedLike(url: String): Boolean =
         !isDirectMediaUrl(url) &&
-            !isManifestPhp(url) &&
+            !isMediaPhp(url) &&
             !CdnTokenHeaders.isTokenizedCdnUrl(url) &&
             (url.contains(".php", ignoreCase = true) ||
+                url.contains("/watch/", ignoreCase = true) ||
                 StreamUrlClassifier.shouldUseWebViewForUrl(url))
 
     /**
@@ -161,7 +167,7 @@ object PlaybackHttpHeaders {
 
         val direct = isDirectMediaUrl(streamUrl)
         val tokenizedOrManifest =
-            CdnTokenHeaders.isTokenizedCdnUrl(streamUrl) || isManifestPhp(streamUrl)
+            CdnTokenHeaders.isTokenizedCdnUrl(streamUrl) || isMediaPhp(streamUrl)
 
         if (direct || tokenizedOrManifest) {
             byLower.remove("x-requested-with")
@@ -199,6 +205,34 @@ object PlaybackHttpHeaders {
             if (key.isEmpty() || value.isEmpty()) return@forEach
             if (key.lowercase() in HOP_BY_HOP_HEADERS) return@forEach
             out[key] = value
+        }
+        return out
+    }
+
+    /**
+     * Clean navigation headers for `WebView.loadUrl(url, headers)`.
+     * Strips hop-by-hop (`Connection`), browser-managed (`Sec-Fetch-*`, `Upgrade-Insecure-Requests`),
+     * `Origin` (invalid on GET document navigations), and `User-Agent` (configured on WebSettings).
+     * Guarantees `X-Requested-With` is present for app-gated embed/watch pages.
+     */
+    fun sanitizeForWebView(
+        headers: Map<String, String>,
+        rawUrl: String = "",
+    ): LinkedHashMap<String, String> {
+        val out = LinkedHashMap<String, String>()
+        headers.forEach { (k, v) ->
+            val key = k.trim()
+            val value = v.trim()
+            val lk = key.lowercase()
+            if (key.isEmpty() || value.isEmpty()) return@forEach
+            if (lk in HOP_BY_HOP_HEADERS || lk in BROWSER_ONLY_HEADERS) return@forEach
+            if (lk == "origin" || lk == "user-agent") return@forEach
+            out[key] = value
+        }
+        if (rawUrl.isNotBlank() && isEmbedLike(rawUrl) &&
+            out.keys.none { it.equals("X-Requested-With", ignoreCase = true) }
+        ) {
+            out["X-Requested-With"] = PlayerRuntimeConfig.packageMarker()
         }
         return out
     }
@@ -275,6 +309,14 @@ object PlaybackHttpHeaders {
                 "Referer" to ref,
                 "Origin" to org,
                 "Accept" to "*/*",
+            ),
+            // 6. Mobile Chrome UA + Referer + app marker (app-gated media/watch endpoints).
+            build(
+                "User-Agent" to PlayerRuntimeConfig.pageUserAgent,
+                "Referer" to ref,
+                "X-Requested-With" to PlayerRuntimeConfig.packageMarker(),
+                "Accept" to "*/*",
+                "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
             ),
         )
 

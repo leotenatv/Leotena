@@ -30,6 +30,7 @@ object StreamUrlClassifier {
         RegexOption.IGNORE_CASE,
     )
     private val manifestPhp = Regex("""/manifest\.php(\?|#|$)""", RegexOption.IGNORE_CASE)
+    private val streamPhp = Regex("""/stream\.php(\?|#|$)""", RegexOption.IGNORE_CASE)
     private val gatewayScript = Regex("""\.(php|asp|aspx|cgi|jsp|html?)(\?|#|/|$)""", RegexOption.IGNORE_CASE)
     private val iptvPortPath =
         Regex("""^https?://[^/]+:\d{2,5}/(live|stream|play|hls|iptv|channel|ch)/""", RegexOption.IGNORE_CASE)
@@ -56,8 +57,8 @@ object StreamUrlClassifier {
         if (hasObviousM3u8(trimmed) || hasObviousMpd(trimmed) || hasObviousProgressive(trimmed)) {
             return false
         }
-        // mpilali manifest.php serves DASH XML — treat as media, not gateway.
-        if (manifestPhp.containsMatchIn(trimmed)) return false
+        // manifest.php serves DASH XML and stream.php serves HLS — treat as media, not gateway.
+        if (manifestPhp.containsMatchIn(trimmed) || streamPhp.containsMatchIn(trimmed)) return false
         if (isLikelyIptvLiveUrl(trimmed)) return false
         val u = trimmed.lowercase()
         // Hosted Leotena Shaka page (player.php?e=…) — always WebView, never Exo.
@@ -65,6 +66,7 @@ object StreamUrlClassifier {
         if (gatewayScript.containsMatchIn(trimmed)) return true
         return u.contains("/embed/") ||
             u.contains("/gateway/") ||
+            u.contains("/watch/") ||
             (u.contains("/stream/") && !hasObviousM3u8(trimmed) && !hasObviousMpd(trimmed)) ||
             (u.contains("/play/") && !hasObviousM3u8(trimmed) && !hasObviousMpd(trimmed)) ||
             u.contains("/player/")
@@ -88,7 +90,11 @@ object StreamUrlClassifier {
         ) {
             return Format.DASH
         }
-        if (hasObviousM3u8(trimmed) || u.contains("hls") || u.contains("/relay/m3u8")) {
+        if (hasObviousM3u8(trimmed) ||
+            streamPhp.containsMatchIn(trimmed) ||
+            u.contains("hls") ||
+            u.contains("/relay/m3u8")
+        ) {
             return Format.HLS
         }
         if (hasObviousProgressive(trimmed)) return Format.PROGRESSIVE
@@ -137,6 +143,7 @@ object StreamUrlClassifier {
             ext in DASH_EXT -> Format.DASH
             ext in PROGRESSIVE_EXT -> Format.PROGRESSIVE
             manifestPhp.containsMatchIn(trimmed) -> Format.DASH
+            streamPhp.containsMatchIn(trimmed) -> Format.HLS
             else -> null
         }
     }

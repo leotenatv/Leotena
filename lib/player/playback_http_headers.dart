@@ -36,6 +36,7 @@ const _hopByHopHeaders = {
 
 final _bareIpHost = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$');
 final _manifestPhp = RegExp(r'/manifest\.php(\?|#|$)', caseSensitive: false);
+final _streamPhp = RegExp(r'/stream\.php(\?|#|$)', caseSensitive: false);
 
 /// Direct HLS/DASH/file URLs and IPTV panel links.
 /// Browser page headers (`Origin`, `Sec-Fetch-Dest: document`) make these
@@ -61,8 +62,12 @@ bool isDirectMediaUrl(String rawUrl) {
 
 bool _isManifestPhpUrl(String url) => _manifestPhp.hasMatch(url.trim());
 
+bool _isStreamPhpUrl(String url) => _streamPhp.hasMatch(url.trim());
+
+bool _isMediaPhpUrl(String url) => _isManifestPhpUrl(url) || _isStreamPhpUrl(url);
+
 bool _isPageLikeUrl(String rawUrl) {
-  if (_isManifestPhpUrl(rawUrl)) return false;
+  if (_isMediaPhpUrl(rawUrl)) return false;
   if (CdnTokenHeaders.isTokenizedCdnUrl(rawUrl)) return false;
   final lowerUrl = rawUrl.toLowerCase();
   return lowerUrl.contains('.php') ||
@@ -70,6 +75,7 @@ bool _isPageLikeUrl(String rawUrl) {
       lowerUrl.contains('.htm') ||
       lowerUrl.contains('/embed/') ||
       lowerUrl.contains('/gateway/') ||
+      lowerUrl.contains('/watch/') ||
       lowerUrl.contains('/player/') ||
       lowerUrl.contains('/play/');
 }
@@ -106,10 +112,10 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
     return headers;
   }
 
-  // Tokenized CDN media URLs (`tok_<jwt>`) and `manifest.php` DASH endpoints are
+  // Tokenized CDN media URLs (`tok_<jwt>`) and `manifest.php` / `stream.php` endpoints are
   // media requests, not HTML navigations: send Referer/Origin + clean media Accept,
   // never `Sec-Fetch-Dest: document` / `Upgrade-Insecure-Requests` / `X-Requested-With`.
-  if (CdnTokenHeaders.isTokenizedCdnUrl(u) || _isManifestPhpUrl(u)) {
+  if (CdnTokenHeaders.isTokenizedCdnUrl(u) || _isMediaPhpUrl(u)) {
     final tokenHeaders = CdnTokenHeaders.refererOriginForUrl(u);
     final referer = tokenHeaders?['referer'] ?? '$cdnOrigin/';
     final origin = tokenHeaders?['origin'] ?? cdnOrigin;
@@ -117,7 +123,7 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
       'Referer': referer,
       'Origin': origin,
       'User-Agent': playbackUserAgent,
-      'Accept': _isManifestPhpUrl(u)
+      'Accept': _isMediaPhpUrl(u)
           ? 'application/dash+xml,application/vnd.apple.mpegurl,*/*;q=0.8'
           : '*/*',
       'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
@@ -171,7 +177,7 @@ Map<String, String> mergePlaybackHeaders(
   }
   final direct = isDirectMediaUrl(streamUrl);
   final tokenizedOrManifest =
-      CdnTokenHeaders.isTokenizedCdnUrl(streamUrl) || _isManifestPhpUrl(streamUrl);
+      CdnTokenHeaders.isTokenizedCdnUrl(streamUrl) || _isMediaPhpUrl(streamUrl);
   if (direct || tokenizedOrManifest) {
     // CDNs 403 an app marker or HTML navigation headers on media requests.
     merged.removeWhere((key, _) => key.toLowerCase() == 'x-requested-with');
@@ -204,6 +210,34 @@ Map<String, String> sanitizeTransportHeaders(Map<String, String> headers) {
     if (_hopByHopHeaders.contains(lower)) return;
     out[key] = value.trim();
   });
+  return out;
+}
+
+/// Clean navigation headers for `InAppWebView` / `WKWebView` / `WebView2` `URLRequest`.
+///
+/// Never passes hop-by-hop (`Connection`), browser-managed (`Sec-Fetch-*`,
+/// `Upgrade-Insecure-Requests`, `sec-ch-ua*`), `Origin` (invalid on GET document
+/// loads), or `User-Agent` (configured via WebView settings). Preserves `Referer`,
+/// `Accept-Language`, `X-Requested-With`, and auth headers so app-gated embed/watch
+/// pages authorize cleanly on Android, iOS, macOS, and Windows.
+Map<String, String> webViewNavigationHeaders(
+  String rawUrl, [
+  Map<String, dynamic>? fromApi,
+]) {
+  final merged = mergePlaybackHeaders(rawUrl, fromApi);
+  final out = <String, String>{};
+  merged.forEach((key, value) {
+    final lower = key.trim().toLowerCase();
+    final trimmed = value.trim();
+    if (lower.isEmpty || trimmed.isEmpty) return;
+    if (_hopByHopHeaders.contains(lower) || _browserOnlyHeaders.contains(lower)) return;
+    if (lower == 'origin' || lower == 'user-agent' || lower == 'accept') return;
+    out[key] = trimmed;
+  });
+  if (_isPageLikeUrl(rawUrl) &&
+      !out.keys.any((k) => k.toLowerCase() == 'x-requested-with')) {
+    out['X-Requested-With'] = playbackAppPackage;
+  }
   return out;
 }
 
@@ -280,6 +314,14 @@ List<Map<String, String>> fallbackPlaybackHeaderProfiles(
       'Referer': ref,
       'Origin': org,
       'Accept': '*/*',
+    }),
+    // 6. Mobile browser UA + Referer + app marker (app-gated media/watch endpoints).
+    build({
+      'User-Agent': playbackUserAgent,
+      'Referer': ref,
+      'X-Requested-With': playbackAppPackage,
+      'Accept': '*/*',
+      'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
     }),
   ];
 

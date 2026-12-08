@@ -11,8 +11,10 @@ import com.ghettodevelopers.leotena.safeUrlForLogs
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -90,20 +92,7 @@ object GatewayPlaybackResolver {
 
         val manifest = ManifestUrlExtractor.extract(html, gatewayUrl)
         if (manifest != null) {
-            val origin = originOf(gatewayUrl)
-            return remember(
-                gatewayUrl,
-                Resolved(
-                    streamUrl = manifest.url,
-                    isHls = manifest.isHls,
-                    headers = mapOf(
-                        "User-Agent" to mediaUa(),
-                        "Referer" to if (origin.isNotEmpty()) "$origin/" else "",
-                    ).filterValues { it.isNotEmpty() },
-                    referer = if (origin.isNotEmpty()) "$origin/" else "",
-                    origin = origin,
-                ),
-            )
+            return remember(gatewayUrl, buildResolvedFromManifest(gatewayUrl, manifest))
         }
 
         if (GatewayStreamExtractor.looksLikeHardBotChallenge(html)) {
@@ -212,7 +201,22 @@ object GatewayPlaybackResolver {
         // Some hosts answer the player URL itself with JSON (stream_url + clear_key).
         parseApiJson(pageHtml, gatewayUrl)?.let { return it }
 
-        val apiUrl = findApiUrl(gatewayUrl, pageHtml) ?: return null
+        // v5/watch pages expose `var CFG = {...}` and POST to `/v5/api/handshake.php` for mpd + ck.
+        resolveV5Handshake(client, gatewayUrl, pageHtml)?.let { return it }
+
+        val apiUrl = findApiUrl(gatewayUrl, pageHtml)
+        if (apiUrl == null) {
+            // Try direct extraction from the already-fetched HTML before giving up to WebView.
+            val extracted = GatewayStreamExtractor.extract(pageHtml)
+                ?: GatewayStreamExtractor.extractDrmFromHtml(pageHtml)
+            if (extracted != null && extracted.streamUrl.lowercase().startsWith("http")) {
+                return buildResolvedFromHtml(gatewayUrl, extracted, headers)
+            }
+            ManifestUrlExtractor.extract(pageHtml, gatewayUrl)?.let { manifest ->
+                return buildResolvedFromManifest(gatewayUrl, manifest)
+            }
+            return null
+        }
         Log.i(TAG, "api=${safeUrlForLogs(apiUrl)}")
 
         val variants = apiHeaderVariants(headers, gatewayUrl)
@@ -296,6 +300,8 @@ object GatewayPlaybackResolver {
             if (!trimmed.startsWith("{")) return null
             val json = JSONObject(trimmed)
             if (!json.optBoolean("success", true) &&
+                !json.optBoolean("ok", false) &&
+                !json.has("mpd") &&
                 !json.has("mpdPath") &&
                 !json.has("stream_url") &&
                 !json.has("streamUrl")
@@ -304,6 +310,7 @@ object GatewayPlaybackResolver {
                 return null
             }
             val mpd = json.optString("mpdPath").trim()
+                .ifEmpty { json.optString("mpd").trim() }
                 .ifEmpty { json.optString("stream_url").trim() }
                 .ifEmpty { json.optString("streamUrl").trim() }
                 .ifEmpty { json.optString("manifestUrl").trim() }
@@ -318,6 +325,7 @@ object GatewayPlaybackResolver {
                 .ifEmpty { json.optString("authToken").trim() }
             val clearKey = json.optString("clear_key").trim()
                 .ifEmpty { json.optString("clearKey").trim() }
+                .ifEmpty { json.optString("ck").trim() }
             val drmRaw = json.optString("drmType").trim()
                 .ifEmpty { json.optString("drm_type").trim() }
                 .ifEmpty { "none" }
@@ -329,18 +337,15 @@ object GatewayPlaybackResolver {
                 drmRaw.contains("widevine") || license.isNotEmpty() -> DrmType.WIDEVINE
                 else -> DrmType.NONE
             }
-            val origin = originOf(gatewayUrl)
-            val referer = if (origin.isNotEmpty()) "$origin/" else ""
-            val playHeaders = linkedMapOf("User-Agent" to mediaUa())
-            if (referer.isNotEmpty()) playHeaders["Referer"] = referer
-            if (auth.isNotEmpty()) playHeaders[licenseAuthHeader()] = auth
+            val (playHeaders, referer, origin) = mediaHeadersForResolved(gatewayUrl, mpd, auth)
             Log.i(TAG, "embed API resolved: ${safeUrlForLogs(mpd)} drm=$drm")
             Resolved(
                 streamUrl = mpd,
                 licenseUrl = license,
                 authToken = auth,
                 clearKeyRaw = clearKey,
-                isHls = mpd.contains(".m3u8", ignoreCase = true),
+                isHls = mpd.contains(".m3u8", ignoreCase = true) ||
+                    mpd.contains("/stream.php", ignoreCase = true),
                 headers = playHeaders,
                 drmType = when {
                     drm == DrmType.CLEARKEY && clearKey.isEmpty() -> DrmType.NONE
@@ -357,18 +362,20 @@ object GatewayPlaybackResolver {
     }
 
     private fun findApiUrl(gatewayUrl: String, html: String): String? {
-        val inline = Regex("""API_URL\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val inline = Regex("""(?:__)?API_URL(?:__)?\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         if (inline.isNotEmpty()) return absolutize(gatewayUrl, unescapeJsonUrl(inline))
 
+        val looksHtml = html.trimStart().startsWith("<") ||
+            html.contains("<html", ignoreCase = true)
         val base = Uri.parse(gatewayUrl)
         val path = base.path.orEmpty().lowercase()
         if (path.contains("embed.php") || path.contains("player.php") || path.contains("watch.php")) {
             val channel = base.getQueryParameter("channel").orEmpty()
                 .ifEmpty { base.getQueryParameter("ch").orEmpty() }
                 .ifEmpty { base.getQueryParameter("id").orEmpty() }
-            // The player URL itself is the JSON API on these hosts.
-            if (channel.isNotEmpty()) return gatewayUrl
+            // Only re-hit gatewayUrl as JSON if we didn't already get an HTML document back.
+            if (channel.isNotEmpty() && !looksHtml) return gatewayUrl
             val app = base.getQueryParameter("app").orEmpty()
             val key = base.getQueryParameter("key").orEmpty()
             if (app.isNotEmpty() && key.isNotEmpty()) {
@@ -482,18 +489,118 @@ object GatewayPlaybackResolver {
         return "$scheme://$host$port"
     }
 
+    private fun sameHost(a: String, b: String): Boolean {
+        val ua = runCatching { Uri.parse(a.trim()) }.getOrNull() ?: return false
+        val ub = runCatching { Uri.parse(b.trim()) }.getOrNull() ?: return false
+        val ha = ua.host?.lowercase().orEmpty()
+        val hb = ub.host?.lowercase().orEmpty()
+        if (ha.isEmpty() || hb.isEmpty()) return false
+        return ha == hb
+    }
+
+    /**
+     * Builds media headers for a resolved stream URL without leaking the gateway's
+     * Referer/Origin onto third-party CDNs (e.g. cdn77 returns 403 when given a
+     * foreign gateway Referer/Origin).
+     */
+    private fun mediaHeadersForResolved(
+        gatewayUrl: String,
+        streamUrl: String,
+        authToken: String = "",
+    ): Triple<LinkedHashMap<String, String>, String, String> {
+        val headers = linkedMapOf(
+            "User-Agent" to PlayerRuntimeConfig.pageUserAgent,
+            "Accept" to "*/*",
+        )
+        var referer = ""
+        var origin = ""
+        val tokenPair = CdnTokenHeaders.refererOriginForUrl(streamUrl)
+        if (tokenPair != null) {
+            referer = tokenPair.first
+            origin = tokenPair.second
+            headers["Referer"] = referer
+            headers["Origin"] = origin
+        } else if (sameHost(gatewayUrl, streamUrl)) {
+            origin = originOf(gatewayUrl)
+            if (origin.isNotEmpty()) {
+                referer = "$origin/"
+                headers["Referer"] = referer
+                headers["Origin"] = origin
+            }
+        }
+        if (authToken.isNotEmpty()) headers[licenseAuthHeader()] = authToken
+        return Triple(headers, referer, origin)
+    }
+
+    private fun buildResolvedFromManifest(
+        gatewayUrl: String,
+        manifest: ManifestExtracted,
+    ): Resolved {
+        val (headers, referer, origin) = mediaHeadersForResolved(gatewayUrl, manifest.url)
+        return Resolved(
+            streamUrl = manifest.url,
+            isHls = manifest.isHls,
+            headers = headers,
+            referer = referer,
+            origin = origin,
+        )
+    }
+
+    /**
+     * Resolves `/v5/watch/...` pages that embed `var CFG = { cid, slug, exp, pkg, st }`
+     * and POST it to `/v5/api/handshake.php` to obtain `{ ok: true, mpd, ck }`.
+     */
+    private fun resolveV5Handshake(
+        client: OkHttpClient,
+        gatewayUrl: String,
+        html: String,
+    ): Resolved? {
+        if (!html.contains("handshake.php", ignoreCase = true)) return null
+        val cfgBody = Regex("""var\s+CFG\s*=\s*\{([\s\S]*?)\}""")
+            .find(html)?.groupValues?.getOrNull(1) ?: return null
+        val json = JSONObject()
+        Regex("""([A-Za-z0-9_]+)\s*:\s*(?:"([^"]*)"|'([^']*)'|(\d+))""")
+            .findAll(cfgBody)
+            .forEach { m ->
+                val k = m.groupValues[1]
+                val strVal = m.groupValues[2].ifEmpty { m.groupValues[3] }
+                val numVal = m.groupValues[4]
+                if (numVal.isNotEmpty()) {
+                    json.put(k, numVal.toLongOrNull() ?: numVal)
+                } else {
+                    json.put(k, strVal)
+                }
+            }
+        if (json.length() == 0) return null
+
+        val handshakePath = Regex("""fetch\(\s*['"]([^'"]*handshake\.php[^'"]*)['"]""")
+            .find(html)?.groupValues?.getOrNull(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "/v5/api/handshake.php"
+        val handshakeUrl = absolutize(gatewayUrl, handshakePath)
+        val origin = originOf(gatewayUrl)
+        val reqHeaders = linkedMapOf(
+            "User-Agent" to PlayerRuntimeConfig.pageUserAgent,
+            "Accept" to "application/json",
+            "X-Requested-With" to PlayerRuntimeConfig.packageMarker(),
+            "Referer" to gatewayUrl,
+        )
+        if (origin.isNotEmpty()) reqHeaders["Origin"] = origin
+
+        val body = postJson(client, handshakeUrl, json.toString(), reqHeaders) ?: return null
+        return parseApiJson(body, gatewayUrl)
+    }
+
     private fun buildResolvedFromHtml(
         gatewayUrl: String,
         extracted: GatewayExtracted,
         reqHeaders: Map<String, String>,
     ): Resolved {
-        val origin = originOf(gatewayUrl)
-        val referer = if (origin.isNotEmpty()) "$origin/" else (reqHeaders["Referer"] ?: "")
-        val merged = linkedMapOf(
-            "User-Agent" to mediaUa(),
-            "Referer" to referer,
+        val (merged, referer, origin) = mediaHeadersForResolved(
+            gatewayUrl,
+            extracted.streamUrl,
+            extracted.authToken,
         )
-        if (extracted.authToken.isNotEmpty()) merged[licenseAuthHeader()] = extracted.authToken
         val license = extracted.licenseUrl
         val drm = when {
             license.isNotBlank() -> DrmType.WIDEVINE
@@ -521,8 +628,9 @@ object GatewayPlaybackResolver {
     ): String? {
         return try {
             val req = Request.Builder().url(url).get()
-            headers.forEach { (k, v) -> if (v.isNotBlank()) req.header(k, v) }
-            if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            val clean = PlaybackHttpHeaders.sanitizeForTransport(headers)
+            clean.forEach { (k, v) -> if (v.isNotBlank()) req.header(k, v) }
+            if (clean.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
                 req.header("User-Agent", OrizonStreamClient.USER_AGENT)
             }
             client.newCall(req.build()).execute().use { resp ->
@@ -536,6 +644,40 @@ object GatewayPlaybackResolver {
             }
         } catch (e: Exception) {
             Log.w(TAG, "fetch failed url=${safeUrlForLogs(url)}: ${e.message}")
+            null
+        }
+    }
+
+    private fun postJson(
+        client: OkHttpClient,
+        url: String,
+        jsonBody: String,
+        headers: Map<String, String>,
+    ): String? {
+        return try {
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            val req = Request.Builder()
+                .url(url)
+                .post(jsonBody.toRequestBody(mediaType))
+            val clean = PlaybackHttpHeaders.sanitizeForTransport(headers)
+            clean.forEach { (k, v) ->
+                if (v.isNotBlank() && !k.equals("Content-Type", ignoreCase = true)) {
+                    req.header(k, v)
+                }
+            }
+            if (clean.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                req.header("User-Agent", OrizonStreamClient.USER_AGENT)
+            }
+            client.newCall(req.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty().take(MAX_BODY_CHARS)
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "POST HTTP ${resp.code} url=${safeUrlForLogs(url)}")
+                    return if (body.trim().startsWith("{")) body else null
+                }
+                body
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "post failed url=${safeUrlForLogs(url)}: ${e.message}")
             null
         }
     }

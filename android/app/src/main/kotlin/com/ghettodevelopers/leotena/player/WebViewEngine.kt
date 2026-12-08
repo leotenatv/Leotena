@@ -45,12 +45,22 @@ class WebViewEngine(
 
     private fun shouldUseWebView(url: String): Boolean {
         val u = url.trim().lowercase()
+        if (StreamUrlClassifier.shouldUseWebViewForUrl(url)) return true
         return u.contains(".php") || u.contains(".html") ||
             (u.startsWith("http") && !u.contains(".mpd") && !u.contains(".m3u8"))
     }
 
     private fun acceptLanguageFor(lang: String): String =
         if (lang == "en") "en-US,en;q=0.9,sw;q=0.8" else "sw-TZ,sw;q=0.9,en;q=0.8"
+
+    private fun resolveUserAgent(session: StreamSession): String {
+        val merged = PlaybackHttpHeaders.merge(session.headers, session.mpdUrl)
+        return merged.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: GatewayWebViewHelper.browserUserAgent(context)
+    }
 
     private fun buildLoadHeaders(
         session: StreamSession,
@@ -63,9 +73,8 @@ class WebViewEngine(
         ) {
             h["Authorization"] = "Bearer ${session.token}"
         }
-        h["Accept"] = "text/html,application/xhtml+xml,*/*;q=0.8"
         h["Accept-Language"] = acceptLanguageFor(lang)
-        return h
+        return PlaybackHttpHeaders.sanitizeForWebView(h, session.mpdUrl)
     }
 
     fun initialize(streamSession: StreamSession) {
@@ -85,8 +94,7 @@ class WebViewEngine(
             "Accept-Language=${headers["Accept-Language"]}")
 
         try {
-            val ua = headers["User-Agent"]?.takeIf { it.isNotBlank() }
-                ?: GatewayWebViewHelper.browserUserAgent(context)
+            val ua = resolveUserAgent(streamSession)
             webView = WebView(context).apply {
                 GatewayWebViewHelper.applySettings(this, context, ua)
 
@@ -345,8 +353,7 @@ class WebViewEngine(
             audioLanguageConfirmed = false
             lastLoadedAudioLanguage = lang
             val headers = buildLoadHeaders(session, lang)
-            val ua = headers["User-Agent"]?.takeIf { it.isNotBlank() }
-                ?: GatewayWebViewHelper.browserUserAgent(context)
+            val ua = resolveUserAgent(session)
             w.settings.userAgentString = ua
             Log.d(TAG, "Reloading gateway for audio=$lang Accept-Language=${headers["Accept-Language"]}")
             w.loadUrl(session.mpdUrl, headers)
@@ -402,8 +409,7 @@ class WebViewEngine(
         lastLoadedAudioLanguage = preferredAudioLanguage
         val wv = webView ?: return
         val headers = buildLoadHeaders(newSession, preferredAudioLanguage)
-        val ua = headers["User-Agent"]?.takeIf { it.isNotBlank() }
-            ?: GatewayWebViewHelper.browserUserAgent(context)
+        val ua = resolveUserAgent(newSession)
         wv.settings.userAgentString = ua
         if (shouldUseWebView(newSession.mpdUrl)) {
             wv.loadUrl(newSession.mpdUrl, headers)

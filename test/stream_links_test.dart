@@ -49,6 +49,7 @@ void main() {
     final gateway = <String>[
       'https://site.example.com/embed.php?app=1&key=abc',
       'https://site.example.com/player.php?channel=9',
+      'https://site.example.com/v5/watch/f229efc901/azamsport1',
       'https://site.example.com/watch.html',
       'https://site.example.com/embed/xyz',
     ];
@@ -62,10 +63,23 @@ void main() {
       expect(hasMediaSignature(url), isFalse);
     });
 
-    test('manifest.php is media, not a gateway', () {
-      const url = 'https://cdn.example.com/manifest.php?channel=3';
-      expect(isGatewayUrl(url), isFalse);
-      expect(useWebViewForUrl(url), isFalse);
+    test('manifest.php and stream.php are media, not gateways', () {
+      const mpd = 'https://cdn.example.com/manifest.php?channel=3';
+      expect(isGatewayUrl(mpd), isFalse);
+      expect(useWebViewForUrl(mpd), isFalse);
+      expect(detectStreamFormat(mpd), StreamFormat.dash);
+
+      const hls = 'https://cdn.example.com/v4/stream.php?channel=1&key=abc';
+      expect(isGatewayUrl(hls), isFalse);
+      expect(useWebViewForUrl(hls), isFalse);
+      expect(detectStreamFormat(hls), StreamFormat.hls);
+    });
+
+    test('/watch/ pages route to WebView gateway', () {
+      const watchUrl = 'https://nur.example.com/v5/watch/f229efc901/azamsport1';
+      expect(isGatewayUrl(watchUrl), isTrue);
+      expect(useWebViewForUrl(watchUrl), isTrue);
+      expect(isDirectMediaUrl(watchUrl), isFalse);
     });
 
     test('empty is unknown', () => expect(detectStreamFormat(''), StreamFormat.unknown));
@@ -106,10 +120,26 @@ void main() {
       expect(h['Origin'], 'http://203.0.113.9:8080');
     });
 
-    test('gateway pages identify as this app', () {
+    test('gateway pages and /watch/ routes identify as this app', () {
       final h = mergePlaybackHeaders('https://site.example.com/embed.php?app=1&key=2');
       expect(h['X-Requested-With'], playbackAppPackage);
       expect(h['Referer'], 'https://site.example.com/');
+
+      final w = mergePlaybackHeaders('https://nur.example.com/v5/watch/f229efc901/azamsport1');
+      expect(w['X-Requested-With'], playbackAppPackage);
+      expect(w['Referer'], 'https://nur.example.com/');
+    });
+
+    test('webViewNavigationHeaders keeps X-Requested-With/Referer and strips HTTP/2 + forbidden headers', () {
+      final h = webViewNavigationHeaders('https://nur.example.com/v5/watch/f229efc901/azamsport1');
+      expect(h['X-Requested-With'], playbackAppPackage);
+      expect(h['Referer'], 'https://nur.example.com/');
+      final lowerKeys = h.keys.map((k) => k.toLowerCase()).toSet();
+      expect(lowerKeys, isNot(contains('connection')));
+      expect(lowerKeys, isNot(contains('origin')));
+      expect(lowerKeys, isNot(contains('user-agent')));
+      expect(lowerKeys, isNot(contains('sec-fetch-dest')));
+      expect(lowerKeys, isNot(contains('upgrade-insecure-requests')));
     });
 
     test('API headers win and are de-duplicated case-insensitively', () {
@@ -165,10 +195,11 @@ void main() {
       final base = mergePlaybackHeaders(url, {'Authorization': 'Bearer tok123'});
       final profiles = fallbackPlaybackHeaderProfiles(url, baseHeaders: base);
       expect(profiles.length, greaterThanOrEqualTo(3));
-      // Should include an Origin+Referer profile, an ExoPlayer UA profile, and a VLC UA profile.
+      // Should include an Origin+Referer profile, an ExoPlayer UA profile, a VLC UA profile, and X-Requested-With.
       expect(profiles.any((p) => p['Referer'] == 'https://cdn.example.com/'), isTrue);
       expect(profiles.any((p) => p['User-Agent'] == playbackExoUserAgent), isTrue);
       expect(profiles.any((p) => p['User-Agent'] == playbackVlcUserAgent), isTrue);
+      expect(profiles.any((p) => p['X-Requested-With'] == playbackAppPackage), isTrue);
       for (final p in profiles) {
         expect(p['Authorization'], 'Bearer tok123');
       }

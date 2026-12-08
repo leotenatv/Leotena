@@ -211,7 +211,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
         initialUrlRequest: !_isMediaStream
             ? URLRequest(
                 url: WebUri(url),
-                headers: mergePlaybackHeaders(url),
+                headers: webViewNavigationHeaders(url),
               )
             : (playerPage != null
                 ? URLRequest(url: WebUri(playerPage))
@@ -230,8 +230,58 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
             ? null
             : UnmodifiableListView<UserScript>([
                 UserScript(
-                  source: r'''
-(function () {
+                  source: '(function () {\n'
+                      '  var APP_PKG = ${jsonEncode(playbackAppPackage)};\n'
+                      r'''
+  // Attach X-Requested-With on same-origin fetch/XHR calls so Windows WebView2 and
+  // iOS/macOS WKWebView match Android WebView on app-gated gateway handshakes without
+  // ever modifying cross-origin CDN media requests.
+  function isSameOrigin(targetUrl) {
+    try {
+      var u = new URL(String(targetUrl || ''), window.location.href);
+      return u.origin === window.location.origin;
+    } catch (_) {
+      return false;
+    }
+  }
+  try {
+    if (window.fetch && !window.fetch.__leotenaXrw) {
+      var origFetch = window.fetch.bind(window);
+      var wrappedFetch = function (input, init) {
+        try {
+          var target = typeof input === 'string' ? input : (input && input.url);
+          if (isSameOrigin(target)) {
+            var nextInit = init ? Object.assign({}, init) : {};
+            var h = new Headers(nextInit.headers || (typeof input !== 'string' && input && input.headers) || undefined);
+            if (!h.has('X-Requested-With')) h.set('X-Requested-With', APP_PKG);
+            nextInit.headers = h;
+            return origFetch(input, nextInit);
+          }
+        } catch (_) {}
+        return origFetch(input, init);
+      };
+      wrappedFetch.__leotenaXrw = true;
+      window.fetch = wrappedFetch;
+    }
+  } catch (_) {}
+  try {
+    if (window.XMLHttpRequest && !XMLHttpRequest.prototype.__leotenaXrw) {
+      var origOpen = XMLHttpRequest.prototype.open;
+      var origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function (method, url) {
+        this.__leotenaSameOrigin = isSameOrigin(url);
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function () {
+        if (this.__leotenaSameOrigin) {
+          try { this.setRequestHeader('X-Requested-With', APP_PKG); } catch (_) {}
+        }
+        return origSend.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.__leotenaXrw = true;
+    }
+  } catch (_) {}
+
   window.__leotenaShakas = window.__leotenaShakas || [];
   function patchRecaptcha(api) {
     if (!api || api.__leotenaPatched) return api;
@@ -426,8 +476,9 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
   var body = (document.body && (document.body.innerText || document.body.textContent) || '').toLowerCase();
   var html = (document.documentElement && document.documentElement.innerHTML || '').toLowerCase();
   if (html.indexOf('bot verification') !== -1 || html.indexOf('lsrecaptcha') !== -1) return 'captcha';
-  if (title.indexOf('403') !== -1 || title.indexOf('forbidden') !== -1) return 'forbidden';
+  if (title.indexOf('403') !== -1 || title.indexOf('forbidden') !== -1 || title.indexOf('app haijatambuliwa') !== -1) return 'forbidden';
   if (body.indexOf('access to this resource on the server is denied') !== -1) return 'forbidden';
+  if (body.indexOf('authorized app required') !== -1 || body.indexOf('app haijatambuliwa') !== -1) return 'forbidden';
   if (body.indexOf('403') !== -1 && body.indexOf('forbidden') !== -1) return 'forbidden';
   if (!document.querySelector('video,iframe,player,.player,#player,.video-js,source')) {
     if (body.length < 400 && (body.indexOf('denied') !== -1 || body.indexOf('forbidden') !== -1)) {
