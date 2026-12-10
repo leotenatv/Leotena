@@ -860,7 +860,10 @@ function createStreamResolver({ fetchImpl = globalThis.fetch, nowFn = Date.now }
 
   /**
    * Maps a serialized public channel object to its accelerated playback fields
-   * without blocking on network I/O. Background pre-warming keeps caches hot.
+   * without blocking on network I/O. Only rewrites channels whose upstream
+   * stream was actually resolved and verified; unresolved/geo-gated gateways
+   * (e.g. hosts returning 403 to Railway's cloud IP) keep their original URL
+   * so the client device can resolve/open them directly with its own IP and Referer.
    */
   function accelerateChannelForClient(serialized, row, baseUrl) {
     if (!isAccelerationEnabled() || !baseUrl) return serialized;
@@ -875,29 +878,27 @@ function createStreamResolver({ fetchImpl = globalThis.fetch, nowFn = Date.now }
 
     const origin = baseUrl.replace(/\/+$/, '');
 
-    // Direct live HLS (.m3u8 / stream.php): serve through our warm manifest cache.
+    // Direct live HLS (.m3u8 / stream.php): serve through warm manifest cache only once proven valid.
     if (isDirectHlsUrl(rawUrl)) {
-      return {
-        ...serialized,
-        url: `${origin}/stream/${row.id}/index.m3u8`,
-      };
+      const master = playlistCache.get(`master:${row.id}`);
+      if (master && master.text) {
+        return {
+          ...serialized,
+          url: `${origin}/stream/${row.id}/index.m3u8`,
+        };
+      }
+      return serialized;
     }
 
-    // Known bein v4 watch.php: immediately route to warm HLS proxy even before first prewarm finishes.
-    if (isBeinV4WatchUrl(rawUrl)) {
-      return {
-        ...serialized,
-        url: `${origin}/stream/${row.id}/index.m3u8`,
-        drm: 'NONE',
-        clearKey: '',
-      };
-    }
-
-    // Other gateways (nur.mpilalivetv.com, sokamax.live, two.mpilalivetv.com, etc.)
+    // Gateways: only accelerate when server-side resolution succeeded.
     if (isGatewayLikeUrl(rawUrl)) {
       const cached = resolveCache.get(row.id);
-      if (cached && cached.url === rawUrl) {
-        if (cached.mode === 'hls' && cached.resolved?.streamUrl) {
+      if (!cached || cached.url !== rawUrl || !cached.resolved?.streamUrl) {
+        return serialized;
+      }
+      if (cached.mode === 'hls') {
+        const master = playlistCache.get(`master:${row.id}`);
+        if (master && master.text) {
           return {
             ...serialized,
             url: `${origin}/stream/${row.id}/index.m3u8`,
@@ -905,21 +906,27 @@ function createStreamResolver({ fetchImpl = globalThis.fetch, nowFn = Date.now }
             clearKey: '',
           };
         }
-        if (cached.mode === 'dash' && cached.resolved?.streamUrl) {
-          return {
-            ...serialized,
-            url: cached.resolved.streamUrl,
-            drm: cached.resolved.clearKey ? 'CLEARKEY' : 'NONE',
-            clearKey: cached.resolved.clearKey || '',
-          };
-        }
+        return {
+          ...serialized,
+          url: cached.resolved.streamUrl,
+          drm: 'NONE',
+          clearKey: '',
+        };
       }
-      // Widevine resolved OR WebView-only OR cold cache: fast embed endpoint.
-      // Responds in <50ms with JSON (if resolved) or WebView fast-handoff HTML (skips 8-120s OkHttp retry loops).
-      return {
-        ...serialized,
-        url: `${origin}/api/playback/embed/player?id=${encodeURIComponent(row.id)}`,
-      };
+      if (cached.mode === 'dash') {
+        return {
+          ...serialized,
+          url: cached.resolved.streamUrl,
+          drm: cached.resolved.clearKey ? 'CLEARKEY' : 'NONE',
+          clearKey: cached.resolved.clearKey || '',
+        };
+      }
+      if (cached.mode === 'widevine') {
+        return {
+          ...serialized,
+          url: `${origin}/api/playback/embed/player?id=${encodeURIComponent(row.id)}`,
+        };
+      }
     }
 
     return serialized;

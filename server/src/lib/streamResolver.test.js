@@ -289,9 +289,9 @@ async function runTests() {
   assert.equal(accV5.clearKey, '00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100');
 
   const accNur = resolver.accelerateChannelForClient({ ...nurV2Ch }, nurV2Ch, base);
-  assert.equal(accNur.url, `${base}/api/playback/embed/player?id=ch_as1`);
+  assert.equal(accNur.url, nurV2Ch.url);
 
-  // Direct DASH and /vod/ URLs remain untouched, while movies-category gateway channels still accelerate
+  // Direct DASH and /vod/ URLs remain untouched, and unresolved gateways keep original URL
   const accDash = resolver.accelerateChannelForClient({ ...dashCh }, dashCh, base);
   assert.equal(accDash.url, dashCh.url);
   assert.equal(accDash.drm, 'CLEARKEY');
@@ -309,7 +309,7 @@ async function runTests() {
     active: true,
   };
   const accMbc2 = resolver.accelerateChannelForClient({ ...mbc2Ch }, mbc2Ch, base);
-  assert.equal(accMbc2.url, `${base}/api/playback/embed/player?id=ch_mbc2`);
+  assert.equal(accMbc2.url, mbc2Ch.url);
   assert.equal(accMbc2.category, 'movies');
 
   // 10. HTTP route integration tests
