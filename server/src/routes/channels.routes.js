@@ -3,10 +3,50 @@ const prisma = require('../db');
 const { asyncRoute } = require('../middleware/errorHandler');
 const requireAdminAuth = require('../middleware/requireAdminAuth');
 const { serializeChannel, gradientFieldsFromBody } = require('../lib/serialize');
+const { defaultResolver } = require('../lib/streamResolver');
+const streamRouter = require('./stream.routes');
 
 const router = express.Router();
 
 const DRM_VALUES = ['NONE', 'WIDEVINE', 'CLEARKEY'];
+const ACTIVE_CHANNELS_CACHE_TTL_MS = 5_000;
+
+let activeChannelsCache = null;
+
+function invalidateChannelCaches(channelId) {
+  activeChannelsCache = null;
+  if (channelId) {
+    defaultResolver.invalidateChannel(channelId);
+    streamRouter.invalidateChannelLookup?.(channelId);
+  } else {
+    streamRouter.invalidateChannelLookup?.();
+  }
+}
+
+async function getActiveChannels(category) {
+  const now = Date.now();
+  if (!activeChannelsCache || activeChannelsCache.expiresAt <= now) {
+    const rows = await prisma.channel.findMany({
+      where: { active: true },
+      orderBy: { sortOrder: 'asc' },
+    });
+    activeChannelsCache = { rows, expiresAt: now + ACTIVE_CHANNELS_CACHE_TTL_MS };
+  }
+  if (category) {
+    return activeChannelsCache.rows.filter((r) => r.category === category);
+  }
+  return activeChannelsCache.rows;
+}
+
+function resolvePublicBaseUrl(req) {
+  const configured = String(process.env.PUBLIC_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const host = req.get('host');
+  if (!host) return '';
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const proto = forwardedProto || req.protocol || 'https';
+  return `${proto}://${host}`;
+}
 
 function channelDataFromBody(body, existing) {
   const drm = DRM_VALUES.includes(body.drm) ? body.drm : existing ? existing.drm : 'NONE';
@@ -38,10 +78,12 @@ function channelDataFromBody(body, existing) {
 router.get(
   '/channels',
   asyncRoute(async (req, res) => {
-    const where = { active: true };
-    if (req.query.category) where.category = req.query.category;
-    const rows = await prisma.channel.findMany({ where, orderBy: { sortOrder: 'asc' } });
-    res.json(rows.map(serializeChannel));
+    const rows = await getActiveChannels(req.query.category);
+    const baseUrl = resolvePublicBaseUrl(req);
+    res.set('Cache-Control', 'no-store');
+    res.json(
+      rows.map((row) => defaultResolver.accelerateChannelForClient(serializeChannel(row), row, baseUrl))
+    );
   })
 );
 
@@ -66,6 +108,8 @@ router.post(
     const row = await prisma.channel.create({
       data: { ...channelDataFromBody(req.body, null), sortOrder: count },
     });
+    invalidateChannelCaches(row.id);
+    if (row.active) defaultResolver.prewarmChannel(row).catch(() => {});
     res.status(201).json(serializeChannel(row));
   })
 );
@@ -80,6 +124,8 @@ router.put(
       where: { id: req.params.id },
       data: channelDataFromBody(req.body || {}, existing),
     });
+    invalidateChannelCaches(row.id);
+    if (row.active) defaultResolver.prewarmChannel(row).catch(() => {});
     res.json(serializeChannel(row));
   })
 );
@@ -91,6 +137,7 @@ router.patch(
     const existing = await prisma.channel.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ error: 'Channel not found' });
     const row = await prisma.channel.update({ where: { id: req.params.id }, data: { live: !existing.live } });
+    invalidateChannelCaches(row.id);
     res.json(serializeChannel(row));
   })
 );
@@ -102,6 +149,7 @@ router.patch(
     const existing = await prisma.channel.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ error: 'Channel not found' });
     const row = await prisma.channel.update({ where: { id: req.params.id }, data: { premium: !existing.premium } });
+    invalidateChannelCaches(row.id);
     res.json(serializeChannel(row));
   })
 );
@@ -113,6 +161,8 @@ router.patch(
     const existing = await prisma.channel.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ error: 'Channel not found' });
     const row = await prisma.channel.update({ where: { id: req.params.id }, data: { active: !existing.active } });
+    invalidateChannelCaches(row.id);
+    if (row.active) defaultResolver.prewarmChannel(row).catch(() => {});
     res.json(serializeChannel(row));
   })
 );
@@ -128,6 +178,7 @@ router.patch(
     await prisma.$transaction(
       orderedIds.map((id, index) => prisma.channel.update({ where: { id }, data: { sortOrder: index } }))
     );
+    invalidateChannelCaches();
     const rows = await prisma.channel.findMany({ orderBy: { sortOrder: 'asc' } });
     res.json(rows.map(serializeChannel));
   })
@@ -138,6 +189,7 @@ router.delete(
   requireAdminAuth,
   asyncRoute(async (req, res) => {
     await prisma.channel.delete({ where: { id: req.params.id } });
+    invalidateChannelCaches(req.params.id);
     res.status(204).end();
   })
 );

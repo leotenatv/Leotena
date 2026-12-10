@@ -1,12 +1,22 @@
 const express = require('express');
 
 const { fcmReady } = require('../lib/firebase');
+const { defaultResolver } = require('../lib/streamResolver');
 
 const router = express.Router();
 
 router.get('/health', (req, res) => {
   res.json({
     status: 'ok',
+    commit: process.env.RAILWAY_GIT_COMMIT_SHA || null,
+  });
+});
+
+router.get('/health/streams', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    status: 'ok',
+    ...defaultResolver.getStats(),
     commit: process.env.RAILWAY_GIT_COMMIT_SHA || null,
   });
 });

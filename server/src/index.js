@@ -5,17 +5,21 @@ const cors = require('cors');
 const morgan = require('morgan');
 
 const { errorHandler } = require('./middleware/errorHandler');
+const prisma = require('./db');
 const { startPendingPaymentSweeper } = require('./lib/premiumPayment');
 const { startPaymentDispatcher } = require('./lib/paymentDispatch');
 const { startReminderScheduler } = require('./lib/reminders');
+const { defaultResolver } = require('./lib/streamResolver');
 
 const app = express();
+app.set('trust proxy', 1);
 
 app.use(cors({ origin: true, credentials: false }));
 app.use(express.json());
 app.use(morgan('dev'));
 
 app.use(require('./routes/health.routes'));
+app.use(require('./routes/stream.routes'));
 app.use(require('./routes/auth.routes'));
 app.use(require('./routes/settings.routes'));
 app.use(require('./routes/channels.routes'));
@@ -41,4 +45,7 @@ app.listen(port, () => {
   startPaymentDispatcher();
   startPendingPaymentSweeper();
   startReminderScheduler();
+  defaultResolver.startPrewarmer(() =>
+    prisma.channel.findMany({ where: { active: true }, orderBy: { sortOrder: 'asc' } })
+  );
 });
