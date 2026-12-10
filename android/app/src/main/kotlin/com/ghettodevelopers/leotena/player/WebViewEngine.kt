@@ -37,10 +37,14 @@ class WebViewEngine(
     private val pendingRunnables = mutableListOf<Runnable>()
     private var pageReadyPolls = 0
     private var zoomMode: String = "contain"
+    private var autoReloadAttempts = 0
+    private var videoPlayingConfirmed = false
 
     companion object {
         private const val TAG = "EaMaxAudio"
         private const val QUALITY_TAG = "EaMaxQuality"
+        private const val MAX_AUTO_RELOADS = 2
+        private const val STALL_RELOAD_MS = 7_500L
     }
 
     private fun shouldUseWebView(url: String): Boolean {
@@ -82,6 +86,8 @@ class WebViewEngine(
         playbackStarted = false
         playbackApisInjected = false
         userPickedQuality = false
+        autoReloadAttempts = 0
+        videoPlayingConfirmed = false
         preferredAudioLanguage = normalizeAudioLanguage(streamSession.preferredAudioLanguage)
         lastLoadedAudioLanguage = preferredAudioLanguage
         cancelPendingRunnables()
@@ -110,7 +116,9 @@ class WebViewEngine(
                         playbackStarted = false
                         playbackApisInjected = false
                         audioLanguageConfirmed = false
+                        videoPlayingConfirmed = false
                         onPlaybackStateChanged(PlaybackState.BUFFERING)
+                        scheduleStallWatchdog(pageLoadGeneration)
                     }
 
                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
@@ -196,6 +204,8 @@ class WebViewEngine(
             when (state) {
                 "video" -> handlePageReady()
                 "captcha" -> {
+                    // Hide spinner so user can interact with any verification widget.
+                    onPlaybackStateChanged(PlaybackState.PAUSED)
                     pageReadyPolls++
                     if (pageReadyPolls < 90) {
                         postDelayed({ pollPageReady() }, 1000L)
@@ -207,7 +217,7 @@ class WebViewEngine(
                 else -> {
                     pageReadyPolls++
                     if (pageReadyPolls < 45) {
-                        postDelayed({ pollPageReady() }, 1000L)
+                        postDelayed({ pollPageReady() }, 700L)
                     } else {
                         handlePageReady()
                     }
@@ -221,11 +231,59 @@ class WebViewEngine(
         ensurePlaybackApisInjected()
         injectZoomCss()
         nudgeVideoPlay()
+        listOf(500L, 1500L, 3000L).forEach { delayMs ->
+            postDelayed({
+                if (!videoPlayingConfirmed) nudgeVideoPlay()
+            }, delayMs)
+        }
         applyQualityAfterPageLoad()
         audioLanguageConfirmed = false
         applyAudioLanguageJs(preferredAudioLanguage, scheduleRetries = true)
         onPlaybackStateChanged(PlaybackState.PLAYING)
         playbackStarted = true
+        probeVideoActuallyPlaying(pageLoadGeneration)
+    }
+
+    private fun probeVideoActuallyPlaying(gen: Int) {
+        val w = webView ?: return
+        if (gen != pageLoadGeneration || videoPlayingConfirmed) return
+        val checkJs = "(function(){" +
+            "function chk(d){" +
+            "try{var v=d.querySelector('video');if(v&&v.readyState>=2&&!v.paused&&v.currentTime>0)return 'playing';}catch(e){}" +
+            "var fs=d.querySelectorAll('iframe');for(var i=0;i<fs.length;i++){try{var id=fs[i].contentDocument||fs[i].contentWindow.document;if(id&&chk(id)==='playing')return 'playing';}catch(e){}}" +
+            "return 'waiting';" +
+            "}return chk(document);})();"
+        w.evaluateJavascript(checkJs) { raw ->
+            if (gen != pageLoadGeneration) return@evaluateJavascript
+            if (raw?.trim()?.trim('"') == "playing") {
+                videoPlayingConfirmed = true
+                onPlaybackStateChanged(PlaybackState.PLAYING)
+            } else {
+                postDelayed({ probeVideoActuallyPlaying(gen) }, 1000L)
+            }
+        }
+    }
+
+    /**
+     * Auto-reloads inside the player when a first-hit gateway session/cookie stalls,
+     * eliminating the need to exit the player and tap the channel a second time.
+     */
+    private fun scheduleStallWatchdog(gen: Int) {
+        postDelayed({
+            if (gen != pageLoadGeneration || videoPlayingConfirmed) return@postDelayed
+            if (autoReloadAttempts >= MAX_AUTO_RELOADS) return@postDelayed
+            val w = webView ?: return@postDelayed
+            val session = currentSession ?: return@postDelayed
+            w.evaluateJavascript(GatewayWebViewHelper.PAGE_PROBE_JS) { raw ->
+                if (gen != pageLoadGeneration || videoPlayingConfirmed) return@evaluateJavascript
+                val state = raw?.trim()?.trim('"') ?: "waiting"
+                if (state == "captcha") return@evaluateJavascript
+                autoReloadAttempts += 1
+                Log.w(TAG, "first-load stall ($state) — auto-reloading in-place ($autoReloadAttempts/$MAX_AUTO_RELOADS)")
+                val headers = buildLoadHeaders(session, preferredAudioLanguage)
+                w.loadUrl(session.mpdUrl, headers)
+            }
+        }, STALL_RELOAD_MS)
     }
 
     fun setZoomMode(mode: String) {

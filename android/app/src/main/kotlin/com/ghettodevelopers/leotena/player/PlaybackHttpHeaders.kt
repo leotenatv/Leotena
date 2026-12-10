@@ -128,7 +128,7 @@ object PlaybackHttpHeaders {
             "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
             "Accept" to
                 "text/html,application/xhtml+xml,application/xml;q=0.9," +
-                "application/dash+xml,application/vnd.apple.mpegurl;q=0.8,*/*;q=0.7",
+                "image/avif,image/webp,image/apng,*/*;q=0.8",
         )
         if (isEmbedLike(trimmed)) {
             headers["X-Requested-With"] = PlayerRuntimeConfig.packageMarker()
@@ -212,7 +212,8 @@ object PlaybackHttpHeaders {
     /**
      * Clean navigation headers for `WebView.loadUrl(url, headers)`.
      * Strips hop-by-hop (`Connection`), browser-managed (`Sec-Fetch-*`, `Upgrade-Insecure-Requests`),
-     * `Origin` (invalid on GET document navigations), and `User-Agent` (configured on WebSettings).
+     * `Origin` (invalid on GET document navigations), `Accept` (let Chromium send its genuine
+     * document Accept header), and `User-Agent` (configured on WebSettings).
      * Guarantees `X-Requested-With` is present for app-gated embed/watch pages.
      */
     fun sanitizeForWebView(
@@ -226,7 +227,7 @@ object PlaybackHttpHeaders {
             val lk = key.lowercase()
             if (key.isEmpty() || value.isEmpty()) return@forEach
             if (lk in HOP_BY_HOP_HEADERS || lk in BROWSER_ONLY_HEADERS) return@forEach
-            if (lk == "origin" || lk == "user-agent") return@forEach
+            if (lk == "origin" || lk == "user-agent" || lk == "accept") return@forEach
             out[key] = value
         }
         if (rawUrl.isNotBlank() && isEmbedLike(rawUrl) &&

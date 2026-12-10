@@ -280,7 +280,10 @@ async function runTests() {
   // Channel acceleration mapping
   const base = 'https://leotena-api-production.up.railway.app';
   const accBein = resolver.accelerateChannelForClient({ ...beinCh }, beinCh, base);
-  assert.equal(accBein.url, `${base}/stream/ch_bein1/index.m3u8`);
+  assert.match(
+    accBein.url,
+    /^https:\/\/bein\.mpilalivetv\.com\/v4\/stream\.php\?channel=1&package=com\.ghettodevelopers\.leotena&key=K2TV-697B&t=\d+$/
+  );
   assert.equal(accBein.drm, 'NONE');
 
   const accV5 = resolver.accelerateChannelForClient({ ...v5Ch }, v5Ch, base);

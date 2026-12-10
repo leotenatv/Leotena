@@ -55,7 +55,11 @@ object GatewayPlaybackResolver {
         val origin: String = "",
     )
 
-    private data class CacheEntry(val resolved: Resolved, val expiresAtMs: Long)
+    private data class CacheEntry(val resolved: Resolved?, val expiresAtMs: Long)
+
+    private data class FetchResult(val code: Int, val body: String?) {
+        val isHardReject: Boolean get() = code == 401 || code == 403 || code == 404 || code == 410
+    }
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
 
@@ -68,19 +72,29 @@ object GatewayPlaybackResolver {
 
         cache[gatewayUrl]?.let { entry ->
             if (entry.expiresAtMs > System.currentTimeMillis()) {
-                Log.d(TAG, "cache hit ${safeUrlForLogs(gatewayUrl)}")
+                Log.d(TAG, "cache hit ${safeUrlForLogs(gatewayUrl)} resolved=${entry.resolved != null}")
                 return entry.resolved
             }
             cache.remove(gatewayUrl)
         }
 
-        resolveEmbedApi(gatewayUrl, session.headers)?.let { return remember(gatewayUrl, it) }
+        val apiOutcome = resolveEmbedApi(gatewayUrl, session.headers)
+        apiOutcome.resolved?.let { return remember(gatewayUrl, it) }
+        if (apiOutcome.hardRejected) {
+            rememberWebViewOnly(gatewayUrl)
+            return null
+        }
 
         if (!isResolvable(gatewayUrl)) return null
 
         val audioLang = session.preferredAudioLanguage.ifBlank { "sw" }
         val reqHeaders = PlaybackBrowserHeaders.buildForUrl(gatewayUrl, session.headers, audioLang)
-        val html = fetchText(newCookieClient(), gatewayUrl, reqHeaders) ?: return null
+        val htmlRes = fetchWithStatus(newCookieClient(), gatewayUrl, reqHeaders)
+        if (htmlRes.isHardReject) {
+            rememberWebViewOnly(gatewayUrl)
+            return null
+        }
+        val html = htmlRes.body ?: return null
 
         resolveEmbedApiFromHtml(gatewayUrl, html)?.let { return remember(gatewayUrl, it) }
 
@@ -97,6 +111,7 @@ object GatewayPlaybackResolver {
 
         if (GatewayStreamExtractor.looksLikeHardBotChallenge(html)) {
             Log.w(TAG, "gateway page is a bot challenge with no stream payload")
+            rememberWebViewOnly(gatewayUrl)
         }
         return null
     }
@@ -105,6 +120,12 @@ object GatewayPlaybackResolver {
         cache[key] = CacheEntry(resolved, System.currentTimeMillis() + CACHE_TTL_MS)
         return resolved
     }
+
+    private fun rememberWebViewOnly(key: String) {
+        cache[key] = CacheEntry(null, System.currentTimeMillis() + CACHE_TTL_MS)
+    }
+
+    private data class ApiOutcome(val resolved: Resolved? = null, val hardRejected: Boolean = false)
 
     /** Apply a resolve onto the session. DRM only goes on the real manifest, not the embed URL. */
     fun toStreamSession(base: StreamSession, resolved: Resolved): StreamSession {
@@ -181,28 +202,36 @@ object GatewayPlaybackResolver {
     private fun resolveEmbedApi(
         gatewayUrl: String,
         sessionHeaders: Map<String, String> = emptyMap(),
-    ): Resolved? {
-        if (!isResolvable(gatewayUrl)) return null
+    ): ApiOutcome {
+        if (!isResolvable(gatewayUrl)) return ApiOutcome()
         val client = newCookieClient()
         val headers = PlaybackHttpHeaders.merge(sessionHeaders, gatewayUrl)
 
-        // A transient 502 on the warm page must not abort the resolve (the API URL can be
-        // derived from ?app=&key=), so retry once and then carry on without the page.
-        val pageHtml = fetchText(client, gatewayUrl, headers)
+        val firstFetch = fetchWithStatus(client, gatewayUrl, headers)
+        if (firstFetch.isHardReject) {
+            Log.w(TAG, "gateway HTTP ${firstFetch.code} — fast WebView failover url=${safeUrlForLogs(gatewayUrl)}")
+            return ApiOutcome(hardRejected = true)
+        }
+        // Only retry once on transient network/5xx errors; never waste seconds retrying a hard 403/401.
+        val pageHtml = firstFetch.body
             ?: run {
-                Thread.sleep(600)
-                fetchText(client, gatewayUrl, headers)
+                Thread.sleep(350)
+                val second = fetchWithStatus(client, gatewayUrl, headers)
+                if (second.isHardReject) return ApiOutcome(hardRejected = true)
+                second.body
             }
             ?: ""
-        if (pageHtml.contains(BLOCKED_PAGE_MARKER, ignoreCase = true)) {
-            Log.w(TAG, "gateway rejected the request url=${safeUrlForLogs(gatewayUrl)}")
-            return null
+        if (pageHtml.contains(BLOCKED_PAGE_MARKER, ignoreCase = true) ||
+            GatewayStreamExtractor.looksLikeHardBotChallenge(pageHtml)
+        ) {
+            Log.w(TAG, "gateway rejected/challenged the request url=${safeUrlForLogs(gatewayUrl)}")
+            return ApiOutcome(hardRejected = true)
         }
         // Some hosts answer the player URL itself with JSON (stream_url + clear_key).
-        parseApiJson(pageHtml, gatewayUrl)?.let { return it }
+        parseApiJson(pageHtml, gatewayUrl)?.let { return ApiOutcome(resolved = it) }
 
         // v5/watch pages expose `var CFG = {...}` and POST to `/v5/api/handshake.php` for mpd + ck.
-        resolveV5Handshake(client, gatewayUrl, pageHtml)?.let { return it }
+        resolveV5Handshake(client, gatewayUrl, pageHtml)?.let { return ApiOutcome(resolved = it) }
 
         val apiUrl = findApiUrl(gatewayUrl, pageHtml)
         if (apiUrl == null) {
@@ -210,12 +239,16 @@ object GatewayPlaybackResolver {
             val extracted = GatewayStreamExtractor.extract(pageHtml)
                 ?: GatewayStreamExtractor.extractDrmFromHtml(pageHtml)
             if (extracted != null && extracted.streamUrl.lowercase().startsWith("http")) {
-                return buildResolvedFromHtml(gatewayUrl, extracted, headers)
+                return ApiOutcome(resolved = buildResolvedFromHtml(gatewayUrl, extracted, headers))
             }
             ManifestUrlExtractor.extract(pageHtml, gatewayUrl)?.let { manifest ->
-                return buildResolvedFromManifest(gatewayUrl, manifest)
+                return ApiOutcome(resolved = buildResolvedFromManifest(gatewayUrl, manifest))
             }
-            return null
+            return ApiOutcome()
+        }
+        // Never re-hit the exact same gateway URL if the initial fetch returned nothing.
+        if (apiUrl == gatewayUrl && pageHtml.isBlank()) {
+            return ApiOutcome(hardRejected = true)
         }
         Log.i(TAG, "api=${safeUrlForLogs(apiUrl)}")
 
@@ -224,32 +257,36 @@ object GatewayPlaybackResolver {
         for (attempt in 0 until MAX_API_ATTEMPTS) {
             // 401 "request rejected" / 502: rotate header sets (full embed Referer, origin-only
             // Referer, app marker only) — hosts gate on different combinations.
-            val apiBody = fetchText(client, apiUrl, variants[attempt % variants.size])
+            val apiFetch = fetchWithStatus(client, apiUrl, variants[attempt % variants.size])
+            val apiBody = apiFetch.body
             if (apiBody.isNullOrBlank()) {
-                lastError = "empty body"
-                if (attempt < MAX_API_ATTEMPTS - 1) Thread.sleep(1500L * (attempt + 1))
+                if (apiFetch.code == 403 || apiFetch.code == 404) {
+                    return ApiOutcome(hardRejected = true)
+                }
+                lastError = "empty body (HTTP ${apiFetch.code})"
+                if (attempt < MAX_API_ATTEMPTS - 1) Thread.sleep(500L * (attempt + 1))
                 continue
             }
-            parseApiJson(apiBody, gatewayUrl)?.let { return it }
+            parseApiJson(apiBody, gatewayUrl)?.let { return ApiOutcome(resolved = it) }
 
             val trimmed = apiBody.trim()
-            if (!trimmed.startsWith("{")) return null
+            if (!trimmed.startsWith("{")) return ApiOutcome()
             lastError = try {
                 val json = JSONObject(trimmed)
                 json.optString("error").ifBlank { json.optString("message") }.take(120)
             } catch (_: Exception) {
-                return null
+                return ApiOutcome()
             }
             val retryable = lastError.contains("429") ||
                 lastError.contains("502") ||
                 lastError.contains("rate", ignoreCase = true) ||
                 lastError.contains("limekataliwa", ignoreCase = true)
-            if (!retryable || attempt >= MAX_API_ATTEMPTS - 1) return null
+            if (!retryable || attempt >= MAX_API_ATTEMPTS - 1) return ApiOutcome(hardRejected = apiFetch.isHardReject)
             Log.w(TAG, "embed API busy, retry ${attempt + 1}: $lastError")
-            Thread.sleep(2000L * (attempt + 1))
+            Thread.sleep(800L * (attempt + 1))
         }
         Log.e(TAG, "embed API: no stream after retries ($lastError)")
-        return null
+        return ApiOutcome()
     }
 
     /**
@@ -621,11 +658,11 @@ object GatewayPlaybackResolver {
         )
     }
 
-    private fun fetchText(
+    private fun fetchWithStatus(
         client: OkHttpClient,
         url: String,
         headers: Map<String, String>,
-    ): String? {
+    ): FetchResult {
         return try {
             val req = Request.Builder().url(url).get()
             val clean = PlaybackHttpHeaders.sanitizeForTransport(headers)
@@ -638,15 +675,21 @@ object GatewayPlaybackResolver {
                 if (!resp.isSuccessful) {
                     Log.w(TAG, "HTTP ${resp.code} url=${safeUrlForLogs(url)}")
                     // Let JSON error bodies through so the caller can classify retryable errors.
-                    return if (body.trim().startsWith("{")) body else null
+                    return FetchResult(resp.code, if (body.trim().startsWith("{")) body else null)
                 }
-                body
+                FetchResult(resp.code, body)
             }
         } catch (e: Exception) {
             Log.w(TAG, "fetch failed url=${safeUrlForLogs(url)}: ${e.message}")
-            null
+            FetchResult(0, null)
         }
     }
+
+    private fun fetchText(
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+    ): String? = fetchWithStatus(client, url, headers).body
 
     private fun postJson(
         client: OkHttpClient,
@@ -692,9 +735,9 @@ object GatewayPlaybackResolver {
             override fun loadForRequest(url: HttpUrl): List<Cookie> = store[url.host].orEmpty()
         }
         return OrizonStreamClient.okHttpClient.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .cookieJar(jar)
             .build()
     }

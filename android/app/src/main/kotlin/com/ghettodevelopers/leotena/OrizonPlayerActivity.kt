@@ -58,6 +58,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
         private const val MAX_NETWORK_RETRIES = 8
         private const val MAX_STALE_SEGMENT_RELOADS = 12
         private const val STALE_SEGMENT_RELOAD_MS = 450L
+        private const val STARTUP_STALL_MS = 9_000L
         /** How long the chips / controls stay on screen after the last touch. */
         private const val CONTROLS_TIMEOUT_MS = 3_000L
         /** Cycle order shown on the zoom chip. */
@@ -82,6 +83,20 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private var zoomMode: String = "contain"
     private var selectedQuality: StreamQuality = StreamQuality.QUALITY_360P
     private val hideChipsRunnable = Runnable { hideChips() }
+    private var startupStallReloads = 0
+    private val startupStallRunnable = Runnable {
+        if (isFinishing || playbackProven || webViewEngine != null) return@Runnable
+        val exo = player ?: return@Runnable
+        if (exo.playbackState == Player.STATE_READY) return@Runnable
+        if (startupStallReloads < 1) {
+            startupStallReloads += 1
+            Log.w(TAG, "initial Exo startup stalled — auto-reloading in-place")
+            startExo(activeFormat, soft = false)
+        } else if (gatewayFallbackUrl.isNotBlank()) {
+            Log.w(TAG, "initial Exo startup stalled after retry — failing over to WebView")
+            startWebView()
+        }
+    }
 
     private val formatQueue = ArrayDeque<OrizonPlayerFactory.Format>()
     private val fallbackSessions = ArrayDeque<StreamSession>()
@@ -425,12 +440,14 @@ class OrizonPlayerActivity : AppCompatActivity() {
                     hideLoading()
                 }
                 if (playbackState == Player.STATE_READY) {
+                    mainHandler.removeCallbacks(startupStallRunnable)
                     playbackProven = true
                     sameFormatRetries = 0
                     playlistResetReloads = 0
                     liveEdgeJumps = 0
                     networkRetries = 0
                     staleSegmentReloads = 0
+                    startupStallReloads = 0
                     formatQueue.clear()
                 }
             }
@@ -460,6 +477,10 @@ class OrizonPlayerActivity : AppCompatActivity() {
                 exo.clearMediaItems()
             }
             factory.play(exo, session, format)
+            mainHandler.removeCallbacks(startupStallRunnable)
+            if (!playbackProven) {
+                mainHandler.postDelayed(startupStallRunnable, STARTUP_STALL_MS)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start Exo format=$format", e)
             retryOrFail()
@@ -480,7 +501,8 @@ class OrizonPlayerActivity : AppCompatActivity() {
             session
         }
         Log.i(TAG, "failover → WebView url=${safeUrlForLogs(webSession.mpdUrl)}")
-        hideLoading()
+        mainHandler.removeCallbacks(startupStallRunnable)
+        showLoading()
         try {
             playerView.player = null
             player?.release()
@@ -491,7 +513,12 @@ class OrizonPlayerActivity : AppCompatActivity() {
             val engine = WebViewEngine(
                 context = this,
                 onPlaybackStateChanged = { state ->
-                    if (state == PlaybackState.ENDED) showUnavailableAndFinish()
+                    when (state) {
+                        PlaybackState.PLAYING, PlaybackState.PAUSED -> hideLoading()
+                        PlaybackState.BUFFERING -> if (webViewEngine?.isPlaying() != true) showLoading()
+                        PlaybackState.ENDED -> showUnavailableAndFinish()
+                        else -> Unit
+                    }
                 },
                 onError = { err ->
                     Log.e(TAG, "WebView error $err")

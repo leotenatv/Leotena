@@ -878,16 +878,30 @@ function createStreamResolver({ fetchImpl = globalThis.fetch, nowFn = Date.now }
 
     const origin = baseUrl.replace(/\/+$/, '');
 
-    // Direct live HLS (.m3u8 / stream.php): serve through warm manifest cache only once proven valid.
-    if (isDirectHlsUrl(rawUrl)) {
+    // Direct live HLS (.m3u8, excluding IP-bound /stream.php): serve through warm manifest cache only once proven valid.
+    if (isDirectHlsUrl(rawUrl) && !STREAM_PHP_RE.test(rawUrl)) {
       const master = playlistCache.get(`master:${row.id}`);
-      if (master && master.text) {
+      if (master && master.text && !/\/seg\.php\?/i.test(master.text)) {
         return {
           ...serialized,
           url: `${origin}/stream/${row.id}/index.m3u8`,
         };
       }
       return serialized;
+    }
+
+    // Bein v4 watch.php: resolve directly to stream.php so seg.php HMAC tokens bind to the user's own IP
+    // (skipping watch.php completely -> instant ExoPlayer HLS startup with zero 403s).
+    if (isBeinV4WatchUrl(rawUrl)) {
+      const directStream = buildBeinV4StreamUrl(rawUrl);
+      if (directStream) {
+        return {
+          ...serialized,
+          url: directStream,
+          drm: 'NONE',
+          clearKey: '',
+        };
+      }
     }
 
     // Gateways: only accelerate when server-side resolution succeeded.
@@ -898,7 +912,13 @@ function createStreamResolver({ fetchImpl = globalThis.fetch, nowFn = Date.now }
       }
       if (cached.mode === 'hls') {
         const master = playlistCache.get(`master:${row.id}`);
-        if (master && master.text) {
+        // Only proxy HLS manifests through Railway if segments are NOT IP-bound PHP proxies (seg.php / stream.php).
+        if (
+          master &&
+          master.text &&
+          !STREAM_PHP_RE.test(cached.resolved.streamUrl) &&
+          !/\/seg\.php\?/i.test(master.text)
+        ) {
           return {
             ...serialized,
             url: `${origin}/stream/${row.id}/index.m3u8`,

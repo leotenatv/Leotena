@@ -59,6 +59,8 @@ function createStreamRouter({ prismaClient, resolver = defaultResolver } = {}) {
 
       const playlist = await resolver.fetchAndCacheMasterPlaylist(channel);
       if (playlist && playlist.text) {
+        res.set('Access-Control-Allow-Origin', '*');
+        res.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range');
         res.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
         res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.set('X-Stream-Cache', 'hit');
@@ -92,6 +94,8 @@ function createStreamRouter({ prismaClient, resolver = defaultResolver } = {}) {
 
       const playlist = await resolver.fetchAndCacheVariantPlaylist(channel, idx);
       if (playlist && playlist.text) {
+        res.set('Access-Control-Allow-Origin', '*');
+        res.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range');
         res.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
         res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
         return res.status(200).send(playlist.text);
