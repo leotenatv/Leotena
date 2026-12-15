@@ -4,11 +4,13 @@ const { fcmReady } = require('../lib/firebase');
 const { defaultResolver } = require('../lib/streamResolver');
 
 const router = express.Router();
+const SERVER_STARTED_AT = new Date().toISOString();
 
 router.get('/health', (req, res) => {
   res.json({
     status: 'ok',
     commit: process.env.RAILWAY_GIT_COMMIT_SHA || null,
+    startedAt: SERVER_STARTED_AT,
   });
 });
 
@@ -18,6 +20,7 @@ router.get('/health/streams', (_req, res) => {
     status: 'ok',
     ...defaultResolver.getStats(),
     commit: process.env.RAILWAY_GIT_COMMIT_SHA || null,
+    startedAt: SERVER_STARTED_AT,
   });
 });
 
