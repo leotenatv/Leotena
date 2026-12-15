@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.webkit.CookieManager
 import android.webkit.WebView
 import com.ghettodevelopers.leotena.player.OrizonStreamClient
 import com.ghettodevelopers.leotena.player.PlaybackPreferences
@@ -26,9 +27,10 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableScreenshotBlocking()
-        // Warm WebView engine so gateway failover starts faster.
+        // Warm WebView engine & cookie store so gateway failover starts fast on first click.
         Handler(Looper.getMainLooper()).post {
             try {
+                CookieManager.getInstance().setAcceptCookie(true)
                 WebView(applicationContext).apply {
                     settings.javaScriptEnabled = true
                     loadUrl("about:blank")

@@ -267,46 +267,56 @@ object GatewayPlaybackJs {
                       applied = true;
                       continue;
                     }
-                    var cap = maxBitrateForHeight(maxH);
-                    var maxW = widthForHeight(maxH);
+                    // Never restrict a Shaka instance before its manifest tracks have loaded;
+                    // setting tight restrictions mid-load can exclude all variants and stall startup.
+                    var tracks = variantTracksFor(pl);
+                    if (!tracks || !tracks.length) continue;
+                    var best = pickBestVariant(tracks, maxH, prefLang);
+                    if (!best) continue;
+                    // Determine if any track exceeds maxH before applying restrictions; never set
+                    // a tight maxBandwidth cap (a 360p stream + 160kbps audio can exceed 800kbps).
+                    var hasHigher = false;
+                    for (var th = 0; th < tracks.length; th++) {
+                      if ((tracks[th].height || 0) > maxH) { hasHigher = true; break; }
+                    }
                     pl.__eaMaxOkoaMaxH = maxH;
                     if (useAbr) {
                       pl.configure({
                         abr: {
                           enabled: true,
                           restrictions: {
-                            minHeight: 0, maxHeight: maxH,
-                            minWidth: 0, maxWidth: maxW || Infinity,
-                            maxBandwidth: cap
+                            minHeight: 0,
+                            maxHeight: hasHigher ? maxH : Infinity,
+                            minWidth: 0,
+                            maxWidth: Infinity,
+                            maxBandwidth: Infinity
                           },
                           bandwidthUpgradeTarget: 0.7,
                           switchInterval: 3
                         }
                       });
-                    } else {
+                    } else if (hasHigher) {
                       pl.configure({
                         abr: { enabled: false },
                         restrictions: {
-                          minHeight: 0, maxHeight: maxH,
-                          minWidth: 0, maxWidth: maxW || Infinity,
-                          maxBandwidth: cap
+                          minHeight: 0,
+                          maxHeight: maxH,
+                          minWidth: 0,
+                          maxWidth: Infinity,
+                          maxBandwidth: Infinity
                         }
                       });
                     }
-                    var tracks = variantTracksFor(pl);
-                    var best = pickBestVariant(tracks, maxH, prefLang);
-                    if (best) {
-                      if (!best.active || (best.height || 0) > currentH + 48) {
-                        pl.selectVariantTrack(best, false, 0);
-                      }
-                      applied = true;
-                      if (prefLang && typeof pl.selectAudioLanguage === 'function') {
-                        var langs = pl.getAudioLanguages() || [];
-                        for (var j = 0; j < langs.length; j++) {
-                          if (matchLang(langs[j], prefLang)) {
-                            pl.selectAudioLanguage(langs[j]);
-                            break;
-                          }
+                    if (!best.active || (best.height || 0) > currentH + 48) {
+                      pl.selectVariantTrack(best, false, 0);
+                    }
+                    applied = true;
+                    if (prefLang && typeof pl.selectAudioLanguage === 'function') {
+                      var langs = pl.getAudioLanguages() || [];
+                      for (var j = 0; j < langs.length; j++) {
+                        if (matchLang(langs[j], prefLang)) {
+                          pl.selectAudioLanguage(langs[j]);
+                          break;
                         }
                       }
                     }
@@ -633,9 +643,11 @@ object GatewayPlaybackJs {
                   : ['swahili', 'kiswahili', 'swahili audio'];
                 function scanDoc(doc) {
                   if (!doc) return false;
-                  var nodes = doc.querySelectorAll('button,a,span,div,li,option');
+                  // Only target leaf interactive controls — never container divs/spans.
+                  var nodes = doc.querySelectorAll('button,a,li,option');
                   for (var i = 0; i < nodes.length; i++) {
-                    var t = String(nodes[i].textContent || nodes[i].value || '').toLowerCase();
+                    var t = String(nodes[i].textContent || nodes[i].value || '').trim().toLowerCase();
+                    if (!t || t.length > 40) continue;
                     for (var j = 0; j < labels.length; j++) {
                       if (labelMatches(t, labels[j])) {
                         try { nodes[i].click(); return true; } catch (e) {}

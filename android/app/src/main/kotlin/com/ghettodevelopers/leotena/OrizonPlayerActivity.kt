@@ -58,7 +58,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
         private const val MAX_NETWORK_RETRIES = 8
         private const val MAX_STALE_SEGMENT_RELOADS = 12
         private const val STALE_SEGMENT_RELOAD_MS = 450L
-        private const val STARTUP_STALL_MS = 9_000L
+        private const val STARTUP_STALL_MS = 6_000L
         /** How long the chips / controls stay on screen after the last touch. */
         private const val CONTROLS_TIMEOUT_MS = 3_000L
         /** Cycle order shown on the zoom chip. */
@@ -689,9 +689,44 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     private fun retryOrFail(httpAccessError: Boolean = false) {
         val locked = factory.lockedFormat(session.mpdUrl)
+        if (httpAccessError && gatewayFallbackUrl.isNotBlank()) {
+            GatewayPlaybackResolver.invalidate(gatewayFallbackUrl)
+            if (playbackProven && sameFormatRetries < 2) {
+                sameFormatRetries += 1
+                Log.w(TAG, "HTTP access error after playback — refreshing gateway token ($sameFormatRetries)")
+                session = session.copy(
+                    mpdUrl = gatewayFallbackUrl,
+                    licenseUrl = "",
+                    drmType = DrmType.NONE,
+                    drmData = DrmData(headers = null),
+                )
+                resolveGatewayThenPlay()
+                return
+            }
+            if (!playbackProven) {
+                Log.w(TAG, "HTTP access error on initial resolved gateway — immediate WebView failover")
+                formatQueue.clear()
+                val nextFallback = fallbackSessions.removeFirstOrNull()
+                if (nextFallback != null) {
+                    session = nextFallback
+                    gatewayFallbackUrl = ""
+                    player?.let {
+                        it.stop()
+                        it.clearMediaItems()
+                    }
+                    startInitialPlayback()
+                    return
+                }
+                if (webViewEngine == null) {
+                    startWebView()
+                    return
+                }
+            }
+        }
         if (locked != null || playbackProven) {
             val format = locked ?: activeFormat
-            if (sameFormatRetries < MAX_SAME_FORMAT_RETRIES) {
+            val maxRetries = if (httpAccessError && !playbackProven) 1 else MAX_SAME_FORMAT_RETRIES
+            if (sameFormatRetries < maxRetries) {
                 sameFormatRetries += 1
                 Log.w(TAG, "reload format=$format attempt=$sameFormatRetries")
                 startExo(format)

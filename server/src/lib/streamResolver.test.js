@@ -123,6 +123,16 @@ async function runTests() {
   assert.equal(extRes.streamUrl, 'https://bein.mpilalivetv.com/v4/stream.php?channel=1&key=K2TV-697B&t=123');
   assert.equal(extRes.format, 'hls');
 
+  // 6b. Handshake-protected v2 page must NOT extract keyless <link rel="preload"> manifest
+  const nurV2PreloadHtml = `
+    <link rel="preload" href="https://vps-52804348.vps.ovh.net/e/abc/1799999999/stream/live/1/manifest.mpd" as="fetch">
+    <script>window.__PLAYER_CONFIG__ = "abc"; fetch('/v2/api/stream_handshake.php');</script>
+  `;
+  assert.equal(
+    extractManifestFromHtml(nurV2PreloadHtml, 'https://nur.mpilalivetv.com/v2/player.php?channel=1'),
+    null
+  );
+
   // 7. JSON API parsing
   const apiRes = parseApiJson(
     JSON.stringify({
@@ -314,6 +324,60 @@ async function runTests() {
   const accMbc2 = resolver.accelerateChannelForClient({ ...mbc2Ch }, mbc2Ch, base);
   assert.equal(accMbc2.url, mbc2Ch.url);
   assert.equal(accMbc2.category, 'movies');
+
+  // 9b. nur v2 handshake resolution (extracts DASH + ClearKey and keeps foreign-origin OVH URL on gateway for client)
+  const v2Xor = (plain, k) => {
+    const src = Buffer.from(plain, 'utf8');
+    const out = Buffer.alloc(src.length);
+    for (let i = 0; i < src.length; i++) out[i] = src[i] ^ k.charCodeAt(i % k.length);
+    return out.toString('base64');
+  };
+  const cfgKey = 'TestXorKey123';
+  const cfgEnc = v2Xor(
+    JSON.stringify({
+      channelId: 1,
+      packageName: 'com.ghettodevelopers.leotena',
+      challengeId: 'cid1',
+      challengeExp: 1799999999,
+      challengeSig: 'sig123',
+      hsToken: 'tok123',
+    }),
+    cfgKey
+  );
+  const hsKey = 'RespKey456';
+  const v2Resolver = createStreamResolver({
+    nowFn: () => clock,
+    fetchImpl: async (url, init = {}) => {
+      if (url === 'https://nur.mpilalivetv.com/v2/player.php?channel=1') {
+        return mockResponse({
+          url,
+          cookies: ['k2_hs_sid=abc123; path=/v2/'],
+          text: `<link rel="preload" href="https://vps-111.vps.ovh.net/e/x/1/manifest.mpd"><script>window.__PLAYER_CONFIG__ = "${cfgEnc}"; var key = "${cfgKey}"; fetch('/v2/api/stream_handshake.php');</script>`,
+        });
+      }
+      if (url === 'https://nur.mpilalivetv.com/v2/api/stream_handshake.php' && init.method === 'POST') {
+        return mockResponse({
+          url,
+          contentType: 'application/json',
+          text: JSON.stringify({
+            success: true,
+            keyPart: hsKey,
+            payload: v2Xor('https://vps-111.vps.ovh.net/e/x/1/manifest.mpd', hsKey),
+            keys: v2Xor('11112222333344445555666677778888:aaaabbbbccccddddeeeeffff00001111', hsKey),
+          }),
+        });
+      }
+      return mockResponse({ ok: false, status: 404, url, text: '' });
+    },
+  });
+  const v2Entry = await v2Resolver.resolveChannel(nurV2Ch);
+  assert.equal(v2Entry.mode, 'dash');
+  assert.equal(v2Entry.resolved.streamUrl, 'https://vps-111.vps.ovh.net/e/x/1/manifest.mpd');
+  assert.equal(v2Entry.resolved.drmType, 'CLEARKEY');
+  assert.equal(v2Entry.resolved.clearKey, '11112222333344445555666677778888:aaaabbbbccccddddeeeeffff00001111');
+  // Foreign-origin OVH URL must not be emitted bare to clients that cannot attach Origin: https://nur.mpilalivetv.com
+  const accNurV2 = v2Resolver.accelerateChannelForClient({ ...nurV2Ch }, nurV2Ch, base);
+  assert.equal(accNurV2.url, nurV2Ch.url);
 
   // 10. HTTP route integration tests
   const channelMap = new Map([

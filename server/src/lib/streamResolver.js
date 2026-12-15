@@ -1,3 +1,5 @@
+const crypto = require('node:crypto');
+
 const DEFAULT_PACKAGE = 'com.ghettodevelopers.leotena';
 const PAGE_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
@@ -290,8 +292,27 @@ function extractXorPayload(html) {
   });
 }
 
+function isNurV2HandshakePage(html) {
+  const s = String(html || '');
+  return s.includes('__PLAYER_CONFIG__') && /stream_handshake\.php/i.test(s);
+}
+
+function requiresForeignOrigin(rawUrl) {
+  try {
+    const host = new URL(String(rawUrl || '').trim()).hostname.toLowerCase();
+    return (
+      host.endsWith('.vps.ovh.net') ||
+      host.endsWith('.b-cdn.net') ||
+      host === 'edge.mpilalivetv.com'
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
 function extractManifestFromHtml(html, baseUrl) {
   if (!html || !baseUrl) return null;
+  if (isNurV2HandshakePage(html)) return null;
   const slice = html.length > 524_288 ? html.slice(0, 524_288) : html;
   const found = new Set();
 
@@ -547,6 +568,91 @@ function createStreamResolver({ fetchImpl = globalThis.fetch, nowFn = Date.now }
       .join('; ');
   }
 
+  const stableDeviceId = `k2d_${crypto.randomBytes(16).toString('hex')}`;
+  const stableFingerprint = crypto
+    .createHash('sha256')
+    .update(`leotena|server|${DEFAULT_PACKAGE}|${stableDeviceId}`)
+    .digest('hex');
+
+  async function tryResolveNurV2Handshake(gatewayUrl, html, cookies) {
+    if (!isNurV2HandshakePage(html)) return null;
+    const cfgMatch = html.match(/__PLAYER_CONFIG__\s*=\s*["']([^"']+)["']/);
+    const keyMatch = html.match(/(?:var|let|const)\s+key\s*=\s*["']([^"']+)["']/);
+    if (!cfgMatch || !keyMatch) return null;
+
+    const cfgText = xorDecrypt(cfgMatch[1], keyMatch[1]);
+    if (!cfgText.startsWith('{')) return null;
+    let cfg;
+    try {
+      cfg = JSON.parse(cfgText);
+    } catch (_) {
+      return null;
+    }
+    if (!cfg.challengeId || !cfg.challengeSig) return null;
+
+    const pathMatch = html.match(/fetch\(\s*['"]([^'"]*stream_handshake\.php[^'"]*)['"]/i);
+    const handshakeUrl = absolutize(gatewayUrl, (pathMatch && pathMatch[1]) || '/v2/api/stream_handshake.php');
+    const origin = originOf(gatewayUrl);
+    const pkgName = String(cfg.packageName || DEFAULT_PACKAGE).trim() || DEFAULT_PACKAGE;
+    const proof = crypto
+      .createHash('sha256')
+      .update(`${cfg.challengeSig}|${stableDeviceId}|${stableFingerprint}`)
+      .digest('hex');
+
+    const headers = {
+      'User-Agent': PAGE_USER_AGENT,
+      Accept: 'application/json',
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Device-Id': stableDeviceId,
+      'X-Device-Fingerprint': stableFingerprint,
+      'X-App-Package': pkgName,
+      'X-Requested-With': DEFAULT_PACKAGE,
+      Referer: gatewayUrl,
+    };
+    if (origin) headers.Origin = origin;
+    const ck = cookieHeader(cookies);
+    if (ck) headers.Cookie = ck;
+
+    const resp = await safeFetch(handshakeUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        challengeId: cfg.challengeId,
+        challengeExp: cfg.challengeExp || 0,
+        challengeSig: cfg.challengeSig,
+        channelId: cfg.channelId,
+        packageName: pkgName,
+        device_id: stableDeviceId,
+        fingerprint: stableFingerprint,
+        hsToken: cfg.hsToken || '',
+        proof,
+      }),
+    });
+    if (!resp || !resp.ok || !resp.text) return null;
+    let hs;
+    try {
+      hs = JSON.parse(resp.text.trim());
+    } catch (_) {
+      return null;
+    }
+    if (!hs || !hs.success || !hs.keyPart || !hs.payload) return null;
+
+    const streamUrl = xorDecrypt(hs.payload, hs.keyPart);
+    if (!isHttpUrl(streamUrl)) return null;
+    const clearKey = hs.keys ? xorDecrypt(hs.keys, hs.keyPart) : '';
+    const rawLicense = hs.licenseUrl ? xorDecrypt(hs.licenseUrl, hs.keyPart) : '';
+    const licenseUrl = rawLicense ? absolutize(gatewayUrl, rawLicense) : '';
+    const authToken = hs.authToken ? xorDecrypt(hs.authToken, hs.keyPart) : '';
+
+    return normalizeResolved({
+      streamUrl,
+      licenseUrl,
+      authToken,
+      clearKey,
+      drmType: clearKey ? 'CLEARKEY' : licenseUrl ? 'WIDEVINE' : 'NONE',
+    });
+  }
+
   async function tryResolveV5Handshake(gatewayUrl, html, cookies) {
     if (!/handshake\.php/i.test(html)) return null;
     const cfgMatch = html.match(/var\s+CFG\s*=\s*\{([\s\S]*?)\}/);
@@ -652,6 +758,12 @@ function createStreamResolver({ fetchImpl = globalThis.fetch, nowFn = Date.now }
     // 2. v5/watch handshake
     const fromV5 = await tryResolveV5Handshake(gatewayUrl, html, cookies);
     if (fromV5) return { resolved: fromV5 };
+
+    // 2b. nur v2/player.php handshake (never fall through to keyless preload link)
+    if (isNurV2HandshakePage(html)) {
+      const fromNurV2 = await tryResolveNurV2Handshake(gatewayUrl, html, cookies);
+      return { resolved: fromNurV2 || null };
+    }
 
     // 3. embed.php?app=...&key=... -> player.php?api=1
     const fromApi = await tryResolveEmbedApi(gatewayUrl, html, cookies);
@@ -934,6 +1046,11 @@ function createStreamResolver({ fetchImpl = globalThis.fetch, nowFn = Date.now }
         };
       }
       if (cached.mode === 'dash') {
+        // Foreign-origin edge hosts (OVH / Bunny) 403 unless the client attaches the
+        // gateway's Origin header; keep the gateway URL so clients resolve with Origin.
+        if (requiresForeignOrigin(cached.resolved.streamUrl)) {
+          return serialized;
+        }
         return {
           ...serialized,
           url: cached.resolved.streamUrl,

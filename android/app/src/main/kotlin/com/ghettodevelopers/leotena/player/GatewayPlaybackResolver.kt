@@ -1,6 +1,7 @@
 package com.ghettodevelopers.leotena.player
 
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import com.ghettodevelopers.leotena.domain.model.ClearKey
 import com.ghettodevelopers.leotena.domain.model.DrmData
@@ -16,6 +17,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -62,6 +65,21 @@ object GatewayPlaybackResolver {
     }
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
+
+    private val stableDeviceId: String by lazy {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        "k2d_" + bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private val stableFingerprint: String by lazy {
+        sha256Hex("leotena|android|${PlayerRuntimeConfig.packageMarker()}|$stableDeviceId")
+    }
+
+    fun invalidate(gatewayUrl: String) {
+        val key = gatewayUrl.trim()
+        if (key.isNotEmpty()) cache.remove(key)
+    }
 
     /** True for pages worth resolving before ExoPlayer (everything that is not direct media). */
     fun isResolvable(url: String): Boolean = StreamUrlClassifier.needsWebPlayer(url)
@@ -232,6 +250,16 @@ object GatewayPlaybackResolver {
 
         // v5/watch pages expose `var CFG = {...}` and POST to `/v5/api/handshake.php` for mpd + ck.
         resolveV5Handshake(client, gatewayUrl, pageHtml)?.let { return ApiOutcome(resolved = it) }
+
+        // nur v2/player.php pages expose XOR-encrypted `window.__PLAYER_CONFIG__` and POST to
+        // `/v2/api/stream_handshake.php` for DASH manifest + ClearKey/Widevine + OVH/Bunny Origin.
+        if (isNurV2HandshakePage(pageHtml)) {
+            resolveNurV2Handshake(client, gatewayUrl, pageHtml)?.let { return ApiOutcome(resolved = it) }
+            // Never fall through to ManifestUrlExtractor on handshake pages: their `<link rel="preload">`
+            // manifest URL lacks the ClearKey DRM key and Origin header and only causes 403 retry loops.
+            Log.w(TAG, "v2 stream handshake failed — fast WebView failover url=${safeUrlForLogs(gatewayUrl)}")
+            return ApiOutcome(hardRejected = true)
+        }
 
         val apiUrl = findApiUrl(gatewayUrl, pageHtml)
         if (apiUrl == null) {
@@ -535,15 +563,28 @@ object GatewayPlaybackResolver {
         return ha == hb
     }
 
+    private fun requiresGatewayOrigin(streamUrl: String): Boolean {
+        val host = runCatching { Uri.parse(streamUrl.trim()).host }.getOrNull()
+            ?.lowercase()
+            .orEmpty()
+        if (host.isEmpty()) return false
+        return host.endsWith(".vps.ovh.net") ||
+            host.endsWith(".b-cdn.net") ||
+            host.endsWith(".mpilalivetv.com") ||
+            host == "mpilalivetv.com"
+    }
+
     /**
      * Builds media headers for a resolved stream URL without leaking the gateway's
      * Referer/Origin onto third-party CDNs (e.g. cdn77 returns 403 when given a
-     * foreign gateway Referer/Origin).
+     * foreign gateway Referer/Origin), while attaching the gateway Origin/Referer
+     * for edge hosts (OVH / Bunny / mpilalivetv) that require it.
      */
     private fun mediaHeadersForResolved(
         gatewayUrl: String,
         streamUrl: String,
         authToken: String = "",
+        forceGatewayOrigin: Boolean = false,
     ): Triple<LinkedHashMap<String, String>, String, String> {
         val headers = linkedMapOf(
             "User-Agent" to PlayerRuntimeConfig.pageUserAgent,
@@ -557,7 +598,7 @@ object GatewayPlaybackResolver {
             origin = tokenPair.second
             headers["Referer"] = referer
             headers["Origin"] = origin
-        } else if (sameHost(gatewayUrl, streamUrl)) {
+        } else if (forceGatewayOrigin || sameHost(gatewayUrl, streamUrl) || requiresGatewayOrigin(streamUrl)) {
             origin = originOf(gatewayUrl)
             if (origin.isNotEmpty()) {
                 referer = "$origin/"
@@ -626,6 +667,137 @@ object GatewayPlaybackResolver {
 
         val body = postJson(client, handshakeUrl, json.toString(), reqHeaders) ?: return null
         return parseApiJson(body, gatewayUrl)
+    }
+
+    private fun isNurV2HandshakePage(html: String): Boolean =
+        html.contains("__PLAYER_CONFIG__") &&
+            html.contains("stream_handshake.php", ignoreCase = true)
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun xorDecrypt(base64Data: String, key: String): String {
+        if (base64Data.isBlank() || key.isEmpty()) return ""
+        return try {
+            val raw = Base64.decode(base64Data.trim(), Base64.DEFAULT)
+            val keyBytes = key.toByteArray(Charsets.UTF_8)
+            val out = ByteArray(raw.size)
+            for (i in raw.indices) {
+                out[i] = (raw[i].toInt() xor keyBytes[i % keyBytes.size].toInt()).toByte()
+            }
+            String(out, Charsets.UTF_8).trim()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Resolves `nur.mpilalivetv.com/v2/player.php` pages directly to native ExoPlayer DASH + ClearKey
+     * via `/v2/api/stream_handshake.php`, eliminating the WebView 0.0s loader stall completely.
+     */
+    private fun resolveNurV2Handshake(
+        client: OkHttpClient,
+        gatewayUrl: String,
+        html: String,
+    ): Resolved? {
+        val cfgB64 = Regex("""__PLAYER_CONFIG__\s*=\s*["']([^"']+)["']""")
+            .find(html)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val xorKey = Regex("""(?:var|let|const)\s+key\s*=\s*["']([^"']+)["']""")
+            .find(html)?.groupValues?.getOrNull(1).orEmpty()
+        if (cfgB64.isEmpty() || xorKey.isEmpty()) return null
+
+        val cfgText = xorDecrypt(cfgB64, xorKey)
+        if (!cfgText.startsWith("{")) return null
+        val cfg = runCatching { JSONObject(cfgText) }.getOrNull() ?: return null
+
+        val challengeId = cfg.optString("challengeId").trim()
+        val challengeExp = cfg.optLong("challengeExp", 0L)
+        val challengeSig = cfg.optString("challengeSig").trim()
+        val hsToken = cfg.optString("hsToken").trim()
+        val pkgName = cfg.optString("packageName").trim()
+            .ifEmpty { PlayerRuntimeConfig.packageMarker() }
+        if (challengeId.isEmpty() || challengeSig.isEmpty()) return null
+
+        val handshakePath = Regex("""fetch\(\s*['"]([^'"]*stream_handshake\.php[^'"]*)['"]""")
+            .find(html)?.groupValues?.getOrNull(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "/v2/api/stream_handshake.php"
+        val handshakeUrl = absolutize(gatewayUrl, handshakePath)
+        val origin = originOf(gatewayUrl)
+
+        val proof = sha256Hex("$challengeSig|$stableDeviceId|$stableFingerprint")
+        val payload = JSONObject().apply {
+            put("challengeId", challengeId)
+            put("challengeExp", challengeExp)
+            put("challengeSig", challengeSig)
+            val chInt = cfg.optInt("channelId", -1)
+            if (chInt >= 0) put("channelId", chInt) else put("channelId", cfg.optString("channelId"))
+            put("packageName", pkgName)
+            put("device_id", stableDeviceId)
+            put("fingerprint", stableFingerprint)
+            put("hsToken", hsToken)
+            put("proof", proof)
+        }
+
+        val reqHeaders = linkedMapOf(
+            "User-Agent" to PlayerRuntimeConfig.pageUserAgent,
+            "Accept" to "application/json",
+            "X-Device-Id" to stableDeviceId,
+            "X-Device-Fingerprint" to stableFingerprint,
+            "X-App-Package" to pkgName,
+            "X-Requested-With" to PlayerRuntimeConfig.packageMarker(),
+            "Referer" to gatewayUrl,
+        )
+        if (origin.isNotEmpty()) reqHeaders["Origin"] = origin
+
+        val respBody = postJson(client, handshakeUrl, payload.toString(), reqHeaders) ?: return null
+        val json = runCatching { JSONObject(respBody.trim()) }.getOrNull() ?: return null
+        if (!json.optBoolean("success", false)) {
+            Log.w(TAG, "v2 handshake rejected: ${json.optString("code").ifBlank { json.optString("error") }}")
+            return null
+        }
+        val keyPart = json.optString("keyPart").trim()
+        val encStream = json.optString("payload").trim()
+        if (keyPart.isEmpty() || encStream.isEmpty()) return null
+
+        val streamUrl = xorDecrypt(encStream, keyPart)
+        if (!streamUrl.startsWith("http://", ignoreCase = true) &&
+            !streamUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+
+        val clearKeyRaw = xorDecrypt(json.optString("keys").trim(), keyPart)
+        val rawLicense = xorDecrypt(json.optString("licenseUrl").trim(), keyPart)
+        val licenseUrl = if (rawLicense.isNotEmpty()) absolutize(gatewayUrl, rawLicense) else ""
+        val authToken = xorDecrypt(json.optString("authToken").trim(), keyPart)
+
+        val drm = when {
+            clearKeyRaw.isNotEmpty() -> DrmType.CLEARKEY
+            licenseUrl.isNotEmpty() -> DrmType.WIDEVINE
+            else -> DrmType.NONE
+        }
+        val (playHeaders, referer, resolvedOrigin) = mediaHeadersForResolved(
+            gatewayUrl = gatewayUrl,
+            streamUrl = streamUrl,
+            authToken = authToken,
+            forceGatewayOrigin = requiresGatewayOrigin(streamUrl),
+        )
+        Log.i(TAG, "v2 handshake resolved: ${safeUrlForLogs(streamUrl)} drm=$drm")
+        return Resolved(
+            streamUrl = streamUrl,
+            licenseUrl = licenseUrl,
+            authToken = authToken,
+            clearKeyRaw = clearKeyRaw,
+            isHls = streamUrl.contains(".m3u8", ignoreCase = true) ||
+                streamUrl.contains("/stream.php", ignoreCase = true),
+            headers = playHeaders,
+            drmType = drm,
+            referer = referer,
+            origin = resolvedOrigin,
+        )
     }
 
     private fun buildResolvedFromHtml(
@@ -727,12 +899,18 @@ object GatewayPlaybackResolver {
 
     private fun newCookieClient(): OkHttpClient {
         val jar = object : CookieJar {
-            private val store = ConcurrentHashMap<String, List<Cookie>>()
+            private val store = ConcurrentHashMap<String, LinkedHashMap<String, Cookie>>()
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                store[url.host] = cookies
+                val byName = store.getOrPut(url.host) { LinkedHashMap() }
+                synchronized(byName) {
+                    cookies.forEach { byName[it.name] = it }
+                }
             }
 
-            override fun loadForRequest(url: HttpUrl): List<Cookie> = store[url.host].orEmpty()
+            override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                val byName = store[url.host] ?: return emptyList()
+                return synchronized(byName) { byName.values.toList() }
+            }
         }
         return OrizonStreamClient.okHttpClient.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)

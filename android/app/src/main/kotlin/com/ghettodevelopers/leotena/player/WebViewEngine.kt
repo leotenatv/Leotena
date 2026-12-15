@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.ghettodevelopers.leotena.domain.model.PlaybackState
@@ -44,7 +45,7 @@ class WebViewEngine(
         private const val TAG = "EaMaxAudio"
         private const val QUALITY_TAG = "EaMaxQuality"
         private const val MAX_AUTO_RELOADS = 2
-        private const val STALL_RELOAD_MS = 7_500L
+        private const val STALL_RELOAD_MS = 6_000L
     }
 
     private fun shouldUseWebView(url: String): Boolean {
@@ -274,12 +275,29 @@ class WebViewEngine(
             if (autoReloadAttempts >= MAX_AUTO_RELOADS) return@postDelayed
             val w = webView ?: return@postDelayed
             val session = currentSession ?: return@postDelayed
-            w.evaluateJavascript(GatewayWebViewHelper.PAGE_PROBE_JS) { raw ->
+            val probeJs = "(function(){" +
+                "try{" +
+                "if(document.querySelector('iframe[src*=\"recaptcha\"],iframe[src*=\"google.com/recaptcha\"],.g-recaptcha,[data-sitekey]'))return 'captcha';" +
+                "var v=document.querySelector('video');" +
+                "if(v&&v.readyState>=2&&!v.paused&&v.currentTime>0)return 'playing';" +
+                "return v?'stalled':'waiting';" +
+                "}catch(e){return 'waiting';}" +
+                "})();"
+            w.evaluateJavascript(probeJs) { raw ->
                 if (gen != pageLoadGeneration || videoPlayingConfirmed) return@evaluateJavascript
                 val state = raw?.trim()?.trim('"') ?: "waiting"
                 if (state == "captcha") return@evaluateJavascript
+                if (state == "playing") {
+                    videoPlayingConfirmed = true
+                    onPlaybackStateChanged(PlaybackState.PLAYING)
+                    return@evaluateJavascript
+                }
                 autoReloadAttempts += 1
                 Log.w(TAG, "first-load stall ($state) — auto-reloading in-place ($autoReloadAttempts/$MAX_AUTO_RELOADS)")
+                try {
+                    CookieManager.getInstance().flush()
+                } catch (_: Exception) {
+                }
                 val headers = buildLoadHeaders(session, preferredAudioLanguage)
                 w.loadUrl(session.mpdUrl, headers)
             }
@@ -336,7 +354,12 @@ class WebViewEngine(
         webView?.evaluateJavascript(
             "(function(){" +
                 "function playIn(doc){" +
-                "try{var v=doc.querySelector('video');if(v){var p=v.play();if(p&&p.catch)p.catch(function(){});return true;}}catch(e){}" +
+                "try{" +
+                "var ov=doc.getElementById('playButtonOverlay');" +
+                "if(ov&&!ov.classList.contains('hidden')){try{ov.click();}catch(e0){}}" +
+                "var v=doc.querySelector('video');" +
+                "if(v){if(v.paused){var p=v.play();if(p&&p.catch)p.catch(function(){});}return true;}" +
+                "}catch(e){}" +
                 "var iframes=doc.querySelectorAll('iframe');" +
                 "for(var i=0;i<iframes.length;i++){try{var d=iframes[i].contentDocument||iframes[i].contentWindow.document;if(d&&playIn(d))return true;}catch(e){}}" +
                 "return false;" +

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -86,6 +87,14 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
   String? _cachedUrl;
   String? _proxyOrigin;
   bool _proxyReady = false;
+  InAppWebViewController? _embedController;
+  Timer? _embedStallTimer;
+  int _embedLoadGen = 0;
+  int _embedAutoReloads = 0;
+  bool _embedPlayingConfirmed = false;
+
+  static const _maxEmbedAutoReloads = 2;
+  static const _embedStallTimeout = Duration(milliseconds: 6500);
 
   // Stable callback slots so the platform WebView is not rebuilt on every
   // parent setState (that rebuild cycle causes Huawei jank / "scratches").
@@ -125,6 +134,12 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
   }
 
   @override
+  void dispose() {
+    _embedStallTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant WebStreamPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     _onState = widget.onState;
@@ -136,9 +151,63 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
     _onHumanCheck = widget.onHumanCheck;
     if (oldWidget.source.url.trim() != widget.source.url.trim() ||
         oldWidget.source.clearKey != widget.source.clearKey) {
+      _embedStallTimer?.cancel();
+      _embedAutoReloads = 0;
+      _embedPlayingConfirmed = false;
       _cachedView = null;
       _cachedUrl = null;
     }
+  }
+
+  void _armEmbedStallWatchdog(String url, int gen) {
+    _embedStallTimer?.cancel();
+    if (_isMediaStream) return;
+    _embedStallTimer = Timer(_embedStallTimeout, () async {
+      if (!mounted || gen != _embedLoadGen || _embedPlayingConfirmed) return;
+      if (_embedAutoReloads >= _maxEmbedAutoReloads) return;
+      final ctrl = _embedController;
+      if (ctrl == null) return;
+      try {
+        final raw = await ctrl.evaluateJavascript(source: '''
+(function () {
+  try {
+    var html = (document.documentElement && document.documentElement.innerHTML || '').toLowerCase();
+    if (html.indexOf('lsrecaptcha') !== -1 || html.indexOf('bot verification') !== -1 ||
+        document.querySelector('iframe[src*="recaptcha"],.g-recaptcha,[data-sitekey]')) {
+      return 'captcha';
+    }
+    var v = document.querySelector('video');
+    if (v && v.readyState >= 2 && !v.paused && v.currentTime > 0) return 'playing';
+    var ov = document.getElementById('playButtonOverlay');
+    if (ov && !ov.classList.contains('hidden')) {
+      try { ov.click(); } catch (_) {}
+    }
+    if (v && v.paused) {
+      try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (_) {}
+    }
+    return v ? 'stalled' : 'waiting';
+  } catch (_) {
+    return 'waiting';
+  }
+})();
+''');
+        if (!mounted || gen != _embedLoadGen || _embedPlayingConfirmed) return;
+        final state = raw?.toString().replaceAll('"', '').trim() ?? 'waiting';
+        if (state == 'captcha') return;
+        if (state == 'playing') {
+          _embedPlayingConfirmed = true;
+          _onState(playing: true, buffering: false);
+          return;
+        }
+        _embedAutoReloads += 1;
+        await ctrl.loadUrl(
+          urlRequest: URLRequest(
+            url: WebUri(url),
+            headers: webViewNavigationHeaders(url),
+          ),
+        );
+      } catch (_) {}
+    });
   }
 
   @override
@@ -358,11 +427,17 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
                 ),
               ]),
         onWebViewCreated: (controller) {
+          _embedController = controller;
           widget.controller._web = controller;
           _bindHandlers(controller);
         },
         onLoadStart: (_, __) {
+          _embedLoadGen += 1;
+          _embedPlayingConfirmed = false;
           _onState(playing: false, buffering: true);
+          if (!_isMediaStream) {
+            _armEmbedStallWatchdog(url, _embedLoadGen);
+          }
         },
         onLoadStop: (controller, loadedUrl) async {
           if (_isMediaStream) return;
@@ -427,10 +502,17 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
       callback: (args) {
         if (args.isEmpty || args.first is! Map) return null;
         final data = Map<String, dynamic>.from(args.first as Map);
+        final isPlaying = data['playing'] as bool?;
+        final isBuffering = data['buffering'] as bool?;
+        final pos = (data['position'] as num?)?.toDouble();
+        if (isPlaying == true && isBuffering == false && (pos == null || pos > 0)) {
+          _embedPlayingConfirmed = true;
+          _embedStallTimer?.cancel();
+        }
         _onState(
-          playing: data['playing'] as bool?,
-          buffering: data['buffering'] as bool?,
-          position: (data['position'] as num?)?.toDouble(),
+          playing: isPlaying,
+          buffering: isBuffering,
+          position: pos,
           duration: (data['duration'] as num?)?.toDouble(),
         );
         return null;
@@ -601,7 +683,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
         if (p && typeof p.getVariantTracks === 'function') return p;
       }
     }
-    var names = ['player', 'shakaPlayer', 'Player', 'videoPlayer', 'splayer', 'tvPlayer'];
+    var names = ['__K2_P2P_ACTIVE_SHAKA__', 'player', 'shakaPlayer', 'Player', 'videoPlayer', 'splayer', 'tvPlayer'];
     for (var n = 0; n < names.length; n++) {
       var cand = window[names[n]];
       if (cand && typeof cand.getVariantTracks === 'function') return cand;
@@ -663,7 +745,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
     } catch (_) {}
   }
 
-  function applyShakaQuality(value) {
+  function applyShakaQuality(value, isStartup) {
     var player = getShaka();
     if (!player) return false;
     try {
@@ -674,10 +756,16 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
       }
       var target = parseInt(value, 10) || 480;
       var tracks = player.getVariantTracks() || [];
+      if (!tracks.length) return false;
       var chosen = pickClosest(tracks, target);
       if (!chosen) return false;
+      if (isStartup && chosen.active) {
+        emitTracks(trackHeight(chosen) + 'p');
+        return true;
+      }
       player.configure({ abr: { enabled: false, restrictions: { maxHeight: 2160 } } });
-      try { player.selectVariantTrack(chosen, true); }
+      var clearBuf = !isStartup;
+      try { player.selectVariantTrack(chosen, clearBuf); }
       catch (_) { try { player.selectVariantTrack(chosen, false); } catch (__) {} }
       emitTracks(trackHeight(chosen) + 'p');
       return true;
@@ -717,9 +805,9 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
           var active = tracks.filter(function (tr) { return tr.active; })[0];
           var target = active ? trackHeight(active) : 360;
           var chosen = pickClosest(langTracks, target);
-          if (chosen) {
+          if (chosen && !chosen.active) {
             player.configure({ abr: { enabled: false } });
-            try { player.selectVariantTrack(chosen, true); } catch (_) {}
+            try { player.selectVariantTrack(chosen, false); } catch (_) {}
           }
         }
       } catch (_) {}
@@ -784,15 +872,20 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
   }
 
   emitTracks('360p', 'sw');
-  // Apply defaults once Shaka exists.
+  // Apply defaults once Shaka has loaded tracks (never interrupt mid-load).
   var waits = 0;
   var readyTimer = setInterval(function () {
     waits++;
-    if (getShaka() || waits > 40) {
+    var sp = getShaka();
+    var hasTracks = false;
+    try { hasTracks = !!(sp && sp.getVariantTracks && sp.getVariantTracks().length > 0); } catch (_) {}
+    if (hasTracks || waits > 40) {
       clearInterval(readyTimer);
-      applyShakaQuality('360p');
-      applyLanguage('sw');
-      emitTracks('360p', 'sw');
+      if (hasTracks) {
+        applyShakaQuality('360p', true);
+        applyLanguage('sw');
+        emitTracks('360p', 'sw');
+      }
     }
   }, 250);
 

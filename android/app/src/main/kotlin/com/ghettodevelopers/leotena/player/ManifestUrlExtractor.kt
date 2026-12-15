@@ -7,6 +7,10 @@ object ManifestUrlExtractor {
 
     fun extract(html: String, baseUrl: String): ManifestExtracted? {
         if (html.isBlank() || baseUrl.isBlank()) return null
+        // Handshake-protected pages embed `<link rel="preload" href="...manifest.mpd">` without DRM keys.
+        if (html.contains("__PLAYER_CONFIG__") || html.contains("stream_handshake.php", ignoreCase = true)) {
+            return null
+        }
         val slice = if (html.length > HTML_EXTRACT_MAX) html.substring(0, HTML_EXTRACT_MAX) else html
         val found = linkedSetOf<String>()
 
