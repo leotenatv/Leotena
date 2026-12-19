@@ -132,10 +132,10 @@ class AdminState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> login(String email, String password) async {
+  Future<bool> login(String password) async {
     _authError = null;
     try {
-      final token = await _repo.login(email.trim(), password);
+      final token = await _repo.login(password);
       await _api.setToken(token);
       _loggedIn = true;
       await bootstrap();
@@ -144,7 +144,7 @@ class AdminState extends ChangeNotifier {
     } on ApiException catch (e) {
       _loggedIn = false;
       await _api.setToken(null);
-      _authError = e.isAuthError ? 'Barua pepe au nenosiri sio sahihi' : 'Imeshindwa kuunganisha na seva: ${e.message}';
+      _authError = e.isAuthError ? 'Nenosiri sio sahihi' : 'Imeshindwa kuunganisha na seva: ${e.message}';
       notifyListeners();
       return false;
     } catch (e) {

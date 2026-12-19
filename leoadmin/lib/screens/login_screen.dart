@@ -11,7 +11,6 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _email = TextEditingController();
   final _password = TextEditingController();
   bool _obscure = true;
   bool _submitting = false;
@@ -19,22 +18,25 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
-    _email.dispose();
     _password.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
     if (_submitting) return;
+    if (_password.text.isEmpty) {
+      setState(() => _error = 'Tafadhali weka nenosiri');
+      return;
+    }
     setState(() {
       _submitting = true;
       _error = null;
     });
-    final ok = await context.read<AdminState>().login(_email.text, _password.text);
+    final ok = await context.read<AdminState>().login(_password.text);
     if (!mounted) return;
     setState(() {
       _submitting = false;
-      if (!ok) _error = context.read<AdminState>().authError ?? 'Barua pepe au nenosiri si sahihi';
+      if (!ok) _error = context.read<AdminState>().authError ?? 'Nenosiri si sahihi';
     });
   }
 
@@ -81,23 +83,16 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text('Barua pepe', style: AdminTheme.body(12, color: AdminColors.textHint)),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: _email,
-                          keyboardType: TextInputType.emailAddress,
-                          style: AdminTheme.body(14, color: AdminColors.textPrimary),
-                          decoration: const InputDecoration(hintText: 'admin@leotena.com'),
-                        ),
-                        const SizedBox(height: 18),
                         Text('Nenosiri', style: AdminTheme.body(12, color: AdminColors.textHint)),
                         const SizedBox(height: 8),
                         TextField(
                           controller: _password,
+                          autofocus: true,
                           obscureText: _obscure,
                           style: AdminTheme.body(14, color: AdminColors.textPrimary),
                           decoration: InputDecoration(
                             hintText: '••••••••',
+                            prefixIcon: const Icon(Icons.lock_outline_rounded, color: AdminColors.textHint, size: 20),
                             suffixIcon: IconButton(
                               onPressed: () => setState(() => _obscure = !_obscure),
                               icon: Icon(_obscure ? Icons.visibility_off_rounded : Icons.visibility_rounded, color: AdminColors.textHint, size: 20),

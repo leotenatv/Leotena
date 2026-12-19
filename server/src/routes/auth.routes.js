@@ -11,18 +11,36 @@ router.post(
   '/auth/login',
   asyncRoute(async (req, res) => {
     const { email, password } = req.body || {};
-    if (!email || !password) {
-      return res.status(400).json({ error: 'email and password are required' });
+    if (!password || !String(password)) {
+      return res.status(400).json({ error: 'password is required' });
     }
 
-    const admin = await prisma.adminUser.findUnique({ where: { email: email.toLowerCase().trim() } });
-    if (!admin) return res.status(401).json({ error: 'Invalid credentials' });
+    const rawPassword = String(password);
+    const trimmedEmail = email != null ? String(email).toLowerCase().trim() : '';
 
-    const ok = await comparePassword(password, admin.passwordHash);
-    if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
+    let matchedAdmin = null;
+    if (trimmedEmail) {
+      const byEmail = await prisma.adminUser.findUnique({ where: { email: trimmedEmail } });
+      if (byEmail && (await comparePassword(rawPassword, byEmail.passwordHash))) {
+        matchedAdmin = byEmail;
+      }
+    }
 
-    const token = signAdminToken(admin);
-    res.json({ token, admin: { id: admin.id, email: admin.email } });
+    // Password-only login (or fallback if no matching email row): verify against admin accounts.
+    if (!matchedAdmin && (!trimmedEmail || trimmedEmail === 'admin@leotena.com')) {
+      const admins = await prisma.adminUser.findMany({ orderBy: { createdAt: 'asc' } });
+      for (const candidate of admins) {
+        if (await comparePassword(rawPassword, candidate.passwordHash)) {
+          matchedAdmin = candidate;
+          break;
+        }
+      }
+    }
+
+    if (!matchedAdmin) return res.status(401).json({ error: 'Invalid credentials' });
+
+    const token = signAdminToken(matchedAdmin);
+    res.json({ token, admin: { id: matchedAdmin.id, email: matchedAdmin.email } });
   })
 );
 

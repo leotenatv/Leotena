@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:leotena/models/models.dart';
 import 'package:leotena/state/app_state.dart';
 import 'package:leotena/widgets/offer_claim_modal.dart';
+import 'package:leotena/widgets/package_price_grid.dart';
 
 void main() {
   group('FreeOffer Model', () {
@@ -118,6 +119,57 @@ void main() {
       expect(find.text('Ofa ya Mechi'), findsOneWidget);
       expect(find.text('90'), findsOneWidget);
       expect(find.text('2 / 2'), findsOneWidget);
+    });
+  });
+
+  group('PackagePriceGrid Widget', () {
+    testWidgets('renders 2 price cards per row and updates selection on tap',
+        (tester) async {
+      const pkgs = [
+        SubscriptionPackage(
+          id: 'wiki',
+          name: 'Wiki 1',
+          price: '2,000',
+          days: 7,
+          note: 'Chaneli zote',
+        ),
+        SubscriptionPackage(
+          id: 'mwezi',
+          name: 'Mwezi 1',
+          price: '5,000',
+          days: 30,
+          note: 'Okoa zaidi',
+          popular: true,
+        ),
+      ];
+      String picked = 'wiki';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (_, setState) => PackagePriceGrid(
+                packages: pkgs,
+                selectedId: picked,
+                shrinkWrap: true,
+                onSelect: (p) => setState(() => picked = p.id),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final grid = tester.widget<GridView>(find.byType(GridView));
+      final delegate =
+          grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+      expect(delegate.crossAxisCount, 2);
+      expect(find.text('Wiki 1'), findsOneWidget);
+      expect(find.text('Mwezi 1'), findsOneWidget);
+      expect(find.text('MAARUFU'), findsOneWidget);
+
+      await tester.tap(find.text('Mwezi 1'));
+      await tester.pump();
+      expect(picked, 'mwezi');
     });
   });
 }

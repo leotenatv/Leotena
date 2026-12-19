@@ -9,9 +9,21 @@ class AdminApiRepository {
   AdminApiRepository(this.client);
 
   // ── Auth ─────────────────────────────────────────────────
-  Future<String> login(String email, String password) async {
-    final res = await client.post('/auth/login', body: {'email': email, 'password': password});
-    return res['token'] as String;
+  Future<String> login(String password) async {
+    try {
+      final res = await client.post('/auth/login', body: {'password': password});
+      return res['token'] as String;
+    } on ApiException catch (e) {
+      // Backwards compatibility with older servers that still expect an email field.
+      if (e.statusCode == 400) {
+        final res = await client.post('/auth/login', body: {
+          'email': 'admin@leotena.com',
+          'password': password,
+        });
+        return res['token'] as String;
+      }
+      rethrow;
+    }
   }
 
   Future<void> me() => client.get('/auth/me');

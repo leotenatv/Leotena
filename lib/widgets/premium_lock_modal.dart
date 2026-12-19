@@ -11,6 +11,7 @@ import '../utils/payment_voices.dart';
 import '../data/payment_config.dart';
 import '../data/sonicpesa_payment_service.dart';
 import 'common.dart';
+import 'package_price_grid.dart';
 
 /// Premium unlock as a centered card carousel (side cards peek in).
 class PremiumLockModal extends StatefulWidget {
@@ -590,59 +591,11 @@ class _PremiumLockModalState extends State<PremiumLockModal> with TickerProvider
       child: Column(
         children: [
           Expanded(
-            child: ListView.separated(
-              padding: EdgeInsets.zero,
-              itemCount: packages.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (_, i) {
-                final pk = packages[i];
-                final on = pk.id == _selectedPkgId;
-                return GestureDetector(
-                  onTap: () => setState(() => _selectedPkgId = pk.id),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.all(11),
-                    decoration: BoxDecoration(
-                      color: on ? AppColors.green.withValues(alpha: 0.08) : AppColors.section,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: on ? AppColors.green : Colors.transparent, width: 2),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 20,
-                          height: 20,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: on ? AppColors.green : Colors.transparent,
-                            border: Border.all(color: on ? AppColors.green : const Color(0xFFC9DEF0), width: 2),
-                          ),
-                          child: on ? const Icon(Icons.check, color: Colors.white, size: 12) : null,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(pk.name,
-                                        style: AppTheme.body(13.5, color: AppColors.textPrimary, weight: FontWeight.w800)),
-                                  ),
-                                  if (pk.popular) ...[const SizedBox(width: 6), const GreenBadge('MAARUFU')],
-                                ],
-                              ),
-                              Text(pk.note, style: AppTheme.body(10.5, color: AppColors.textHint)),
-                            ],
-                          ),
-                        ),
-                        Text('TSh ${pk.price}', style: AppTheme.heading(14)),
-                      ],
-                    ),
-                  ),
-                );
-              },
+            child: PackagePriceGrid(
+              packages: packages,
+              selectedId: _selectedPkgId,
+              compact: true,
+              onSelect: (pk) => setState(() => _selectedPkgId = pk.id),
             ),
           ),
           const SizedBox(height: 8),

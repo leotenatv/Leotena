@@ -8,6 +8,7 @@ import '../utils/payment_voices.dart';
 import '../data/payment_config.dart';
 import '../data/sonicpesa_payment_service.dart';
 import '../widgets/common.dart';
+import '../widgets/package_price_grid.dart';
 
 /// Centered animated success modal (no native dialogs / alerts anywhere).
 class SuccessModal extends StatefulWidget {
@@ -363,11 +364,10 @@ class _PaymentSheetState extends State<PaymentSheet> {
       subheading = 'Jaza taarifa zako kisha chagua kifurushi.';
     } else if (app.subscribed) {
       heading = 'Ongeza Muda wa Kifurushi';
-      subheading =
-          'Kifurushi chako kinaisha ${formatExpiry(app.subEnd)}. Chagua bei; muda utaongezwa juu ya ulioubakiza baada ya malipo kufanikiwa.';
+      subheading = 'Inaisha ${formatExpiry(app.subEnd)} · Muda utaongezwa juu yake.';
     } else {
       heading = 'Fanya Malipo ya Kifurushi';
-      subheading = 'Kifurushi chako kimeisha. Chagua bei kisha ulipe ili uendelee kutazama.';
+      subheading = 'Kifurushi kimeisha · Chagua bei kuendelea kutazama.';
     }
     final actionLabel = _paying
         ? 'Inasubiri malipo…'
@@ -376,40 +376,68 @@ class _PaymentSheetState extends State<PaymentSheet> {
             : 'Lipa & Wezesha — TSh ${selectedPkg.price}';
 
     return Container(
-      padding: EdgeInsets.fromLTRB(24, 12, 24, 24 + MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.fromLTRB(20, 10, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
       decoration: const BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 42,
-              height: 5,
-              margin: const EdgeInsets.only(bottom: 18),
+              width: 38,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 12),
               decoration: BoxDecoration(color: const Color(0xFFD6E7F5), borderRadius: BorderRadius.circular(3)),
             ),
-            Container(
-              width: 74,
-              height: 74,
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [AppColors.green, AppColors.greenDark]),
-                borderRadius: BorderRadius.circular(24),
-                boxShadow: AppColors.greenGlow(),
-              ),
-              child: const Icon(Icons.workspace_premium_rounded, color: Colors.white, size: 36),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [AppColors.green, AppColors.greenDark],
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.green.withValues(alpha: 0.3),
+                        blurRadius: 12,
+                        offset: const Offset(0, 5),
+                      ),
+                    ],
+                  ),
+                  child: const Icon(Icons.workspace_premium_rounded, color: Colors.white, size: 22),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        heading,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.heading(17),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subheading,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.body(11.5, color: AppColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-            Text(heading, style: AppTheme.heading(23), textAlign: TextAlign.center),
-            const SizedBox(height: 6),
-            Text(
-              subheading,
-              textAlign: TextAlign.center,
-              style: AppTheme.body(13, color: AppColors.textSecondary),
-            ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             _field(controller: _nameCtrl, label: 'Jina kamili', icon: Icons.person_rounded),
             const SizedBox(height: 10),
             _field(
@@ -423,54 +451,13 @@ class _PaymentSheetState extends State<PaymentSheet> {
               Text(_error!, style: AppTheme.body(12.5, color: Colors.redAccent, weight: FontWeight.w600)),
             ],
             const SizedBox(height: 16),
-            ...widget.packages.map((pk) {
-              final on = pk.id == _selected;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: GestureDetector(
-                  onTap: () => setState(() => _selected = pk.id),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: on ? AppColors.green.withValues(alpha: 0.06) : AppColors.section,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: on ? AppColors.green : Colors.transparent, width: 2),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 23,
-                          height: 23,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: on ? AppColors.green : Colors.transparent,
-                            border: Border.all(color: on ? AppColors.green : const Color(0xFFC9DEF0), width: 2),
-                          ),
-                          child: on ? const Icon(Icons.check, color: Colors.white, size: 14) : null,
-                        ),
-                        const SizedBox(width: 13),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(children: [
-                                Text(pk.name, style: AppTheme.body(14.5, color: AppColors.textPrimary, weight: FontWeight.w800)),
-                                if (pk.popular) ...[const SizedBox(width: 7), const GreenBadge('MAARUFU')],
-                              ]),
-                              const SizedBox(height: 2),
-                              Text(pk.note, style: AppTheme.body(11, color: AppColors.textHint)),
-                            ],
-                          ),
-                        ),
-                        Text('TSh ${pk.price}', style: AppTheme.heading(16)),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }),
-            const SizedBox(height: 8),
+            PackagePriceGrid(
+              packages: widget.packages,
+              selectedId: _selected,
+              shrinkWrap: true,
+              onSelect: (pk) => setState(() => _selected = pk.id),
+            ),
+            const SizedBox(height: 14),
             PrimaryButton(
               label: actionLabel,
               onTap: () => _submit(selectedPkg),
