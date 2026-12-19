@@ -7,12 +7,16 @@ import '../theme/app_theme.dart';
 import '../theme/responsive.dart';
 import '../widgets/account_status_bar.dart';
 import '../widgets/app_backdrop.dart';
+import '../widgets/offer_popup_host.dart';
+import '../widgets/radio_mini_player.dart';
 import '../widgets/reminder_tap_host.dart';
 import 'home_screen.dart';
 import 'ratiba_screen.dart';
+import 'radio_screen.dart';
 import 'mtumiaji_screen.dart';
 
-/// Hosts the 3 main tabs with a floating, animated bottom navigation bar.
+/// Hosts the 4 main tabs (Nyumbani, Ratiba, Redio, Mtumiaji) with a floating,
+/// animated bottom navigation bar and persistent radio mini-player.
 class RootShell extends StatefulWidget {
   const RootShell({super.key});
   @override
@@ -25,11 +29,17 @@ class _RootShellState extends State<RootShell> {
 
   static const _tabs = [
     _TabDef(Icons.home_outlined, Icons.home_rounded, 'Nyumbani'),
-    _TabDef(Icons.calendar_today_outlined, Icons.calendar_month_rounded, 'Ratiba'),
+    _TabDef(Icons.sports_soccer_outlined, Icons.sports_soccer_rounded, 'Ratiba'),
+    _TabDef(Icons.radio_outlined, Icons.radio_rounded, 'Redio'),
     _TabDef(Icons.person_outline_rounded, Icons.person_rounded, 'Mtumiaji'),
   ];
 
-  final _pages = const [HomeScreen(), RatibaScreen(), MtumiajiScreen()];
+  final _pages = const [
+    HomeScreen(),
+    RatibaScreen(),
+    RadioScreen(),
+    MtumiajiScreen(),
+  ];
 
   void _onRootBack() {
     if (_index != 0) {
@@ -84,34 +94,40 @@ class _RootShellState extends State<RootShell> {
             child: Stack(
               children: [
                 const ReminderTapHost(),
+                const OfferPopupHost(),
                 Positioned.fill(
                   child: Padding(
                     padding: EdgeInsets.only(top: statusTop),
                     child: Column(
                       children: [
-                        const AccountStatusBar(showIdentity: false),
+                        if (_index != 0)
+                          const AccountStatusBar(
+                            showIdentity: false,
+                            showClock: false,
+                          ),
                         Expanded(
                           child: Stack(
                             children: [
-                              AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 350),
-                                transitionBuilder: (child, anim) => FadeTransition(
-                                  opacity: anim,
-                                  child: SlideTransition(
-                                    position: Tween(begin: const Offset(0, 0.02), end: Offset.zero).animate(anim),
-                                    child: child,
-                                  ),
-                                ),
-                                child: KeyedSubtree(key: ValueKey(_index), child: _pages[_index]),
+                              IndexedStack(
+                                index: _index,
+                                children: _pages,
                               ),
                               Positioned(
                                 left: 0,
                                 right: 0,
                                 bottom: 0,
-                                child: _FloatingNav(
-                                  index: _index,
-                                  tabs: _tabs,
-                                  onTap: (i) => setState(() => _index = i),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const RadioMiniPlayer(
+                                      margin: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                                    ),
+                                    _FloatingNav(
+                                      index: _index,
+                                      tabs: _tabs,
+                                      onTap: (i) => setState(() => _index = i),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
@@ -154,7 +170,7 @@ class _FloatingNav extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(r.pageGutter, 0, r.pageGutter, gap),
       child: Center(
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: r.isTablet ? 420 : 400),
+          constraints: BoxConstraints(maxWidth: r.isTablet ? 480 : 420),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(28),
             child: BackdropFilter(

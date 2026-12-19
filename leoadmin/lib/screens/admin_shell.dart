@@ -10,6 +10,7 @@ import 'channels_screen.dart';
 import 'carousel_screen.dart';
 import 'dashboard_screen.dart';
 import 'notifications_screen.dart';
+import 'offers_screen.dart';
 import 'ratiba_screen.dart';
 import 'reminders_screen.dart';
 import 'settings_screen.dart';
@@ -32,6 +33,8 @@ class AdminShell extends StatelessWidget {
         return const RatibaScreen();
       case 'pricing':
         return const PricingScreen();
+      case 'offers':
+        return const OffersScreen();
       case 'subscriptions':
         return const SubscriptionsScreen();
       case 'reminders':

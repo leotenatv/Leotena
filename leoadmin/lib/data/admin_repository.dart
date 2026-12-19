@@ -10,6 +10,7 @@ class AdminRepository {
     AdminNavItem('channels', 'Vituo', Icons.live_tv_rounded),
     AdminNavItem('ratiba', 'Ratiba', Icons.schedule_rounded),
     AdminNavItem('pricing', 'Bei', Icons.sell_rounded),
+    AdminNavItem('offers', 'Ofa', Icons.card_giftcard_rounded),
     AdminNavItem('subscriptions', 'Malipo', Icons.payments_rounded),
     AdminNavItem('reminders', 'Vikumbusho', Icons.alarm_rounded),
     AdminNavItem('notifications', 'Arifa', Icons.notifications_rounded),

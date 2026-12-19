@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'theme/app_theme.dart';
 import 'theme/responsive.dart';
 import 'state/app_state.dart';
+import 'services/radio_player_service.dart';
 import 'data/push_notifications.dart';
 import 'screens/splash_screen.dart';
 import 'security/integrity_gate.dart';
@@ -58,8 +59,11 @@ class LeotenaApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ChangeNotifierProvider(
-      create: (_) => AppState(),
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => AppState()),
+        ChangeNotifierProvider(create: (_) => RadioPlayerService()),
+      ],
       child: MaterialApp(
         title: 'Leotena',
         debugShowCheckedModeBanner: false,

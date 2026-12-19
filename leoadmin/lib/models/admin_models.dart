@@ -896,3 +896,103 @@ class PricingPlan {
     );
   }
 }
+
+/// Admin-created limited-slot free-access offer (e.g. 400 free slots).
+class AdminOffer {
+  final String id;
+  final String title;
+  final String description;
+  final int totalSlots;
+  final int claimedCount;
+  final int durationAmount;
+  final String durationUnit; // minutes | hours | days | weeks
+  final String durationLabel;
+  final DateTime expiresAt;
+  final bool active;
+  final DateTime? createdAt;
+
+  const AdminOffer({
+    required this.id,
+    required this.title,
+    this.description = '',
+    required this.totalSlots,
+    this.claimedCount = 0,
+    this.durationAmount = 24,
+    this.durationUnit = 'hours',
+    this.durationLabel = 'Saa 24',
+    required this.expiresAt,
+    this.active = true,
+    this.createdAt,
+  });
+
+  int get remainingSlots => (totalSlots - claimedCount).clamp(0, totalSlots);
+  bool get isExpired => !expiresAt.isAfter(DateTime.now());
+  bool get isSoldOut => remainingSlots <= 0;
+  bool get isLive => active && !isExpired && !isSoldOut;
+  double get claimProgress =>
+      totalSlots <= 0 ? 1.0 : (claimedCount / totalSlots).clamp(0.0, 1.0);
+
+  String get displayDuration {
+    if (durationLabel.trim().isNotEmpty) return durationLabel;
+    const labels = {
+      'minutes': 'Dakika',
+      'hours': 'Saa',
+      'days': 'Siku',
+      'weeks': 'Wiki',
+    };
+    return '${labels[durationUnit] ?? 'Saa'} $durationAmount';
+  }
+
+  factory AdminOffer.fromJson(Map<String, dynamic> json) => AdminOffer(
+        id: json['id'] as String? ?? '',
+        title: json['title'] as String? ?? '',
+        description: json['description'] as String? ?? '',
+        totalSlots: (json['totalSlots'] as num?)?.toInt() ?? 0,
+        claimedCount: (json['claimedCount'] as num?)?.toInt() ?? 0,
+        durationAmount: (json['durationAmount'] as num?)?.toInt() ?? 24,
+        durationUnit: json['durationUnit'] as String? ?? 'hours',
+        durationLabel: json['durationLabel'] as String? ?? '',
+        expiresAt: DateTime.tryParse(json['expiresAt'] as String? ?? '') ??
+            DateTime.now().add(const Duration(hours: 24)),
+        active: json['active'] as bool? ?? true,
+        createdAt: json['createdAt'] != null
+            ? DateTime.tryParse(json['createdAt'] as String)
+            : null,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'description': description,
+        'totalSlots': totalSlots,
+        'durationAmount': durationAmount,
+        'durationUnit': durationUnit,
+        'expiresAt': expiresAt.toUtc().toIso8601String(),
+        'active': active,
+      };
+
+  AdminOffer copyWith({
+    String? title,
+    String? description,
+    int? totalSlots,
+    int? claimedCount,
+    int? durationAmount,
+    String? durationUnit,
+    String? durationLabel,
+    DateTime? expiresAt,
+    bool? active,
+  }) {
+    return AdminOffer(
+      id: id,
+      title: title ?? this.title,
+      description: description ?? this.description,
+      totalSlots: totalSlots ?? this.totalSlots,
+      claimedCount: claimedCount ?? this.claimedCount,
+      durationAmount: durationAmount ?? this.durationAmount,
+      durationUnit: durationUnit ?? this.durationUnit,
+      durationLabel: durationLabel ?? this.durationLabel,
+      expiresAt: expiresAt ?? this.expiresAt,
+      active: active ?? this.active,
+      createdAt: createdAt,
+    );
+  }
+}

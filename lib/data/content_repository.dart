@@ -68,6 +68,26 @@ class ContentRepository {
     return AppSettings.fromJson(res as Map<String, dynamic>);
   }
 
+  Future<List<FreeOffer>> fetchActiveOffers({String? deviceId}) async {
+    final query = (deviceId != null && deviceId.trim().isNotEmpty)
+        ? '?deviceId=${Uri.encodeQueryComponent(deviceId.trim())}'
+        : '';
+    final raw = await client.get('/offers/active$query') as List<dynamic>;
+    return raw.map((e) => FreeOffer.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<Map<String, dynamic>> claimOffer(
+    String offerId, {
+    required String deviceId,
+    String? userName,
+  }) async {
+    final res = await client.post('/offers/$offerId/claim', body: {
+      'deviceId': deviceId,
+      if (userName != null && userName.trim().isNotEmpty) 'userName': userName.trim(),
+    });
+    return res as Map<String, dynamic>;
+  }
+
   Future<Map<String, dynamic>> registerDevice(String deviceId, {String? name, String? phone}) async {
     final res = await client.post('/devices/register', body: {
       'deviceId': deviceId,

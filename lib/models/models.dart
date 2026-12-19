@@ -282,6 +282,133 @@ class SubscriptionPackage {
       );
 }
 
+/// Limited-slot free-access offer created by admin (e.g., 400 free slots).
+class FreeOffer {
+  final String id;
+  final String title;
+  final String description;
+  final int totalSlots;
+  final int claimedCount;
+  final int remainingSlots;
+  final int durationAmount;
+  final String durationUnit;
+  final String durationLabel;
+  final DateTime expiresAt;
+  final bool active;
+  final bool claimedByMe;
+  /// Offset between server clock and local device clock (`serverNow - localNow`)
+  /// so the live countdown stays accurate regardless of phone clock skew.
+  final Duration clockOffset;
+
+  const FreeOffer({
+    required this.id,
+    required this.title,
+    this.description = '',
+    required this.totalSlots,
+    required this.claimedCount,
+    required this.remainingSlots,
+    this.durationAmount = 24,
+    this.durationUnit = 'hours',
+    this.durationLabel = 'Saa 24',
+    required this.expiresAt,
+    this.active = true,
+    this.claimedByMe = false,
+    this.clockOffset = Duration.zero,
+  });
+
+  DateTime get _alignedNow => DateTime.now().add(clockOffset);
+
+  Duration get remainingTime {
+    final diff = expiresAt.difference(_alignedNow);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  bool get isExpired => remainingTime <= Duration.zero;
+  bool get isSoldOut => remainingSlots <= 0;
+  bool get canClaim => active && !claimedByMe && !isExpired && !isSoldOut;
+
+  double get remainingFraction =>
+      totalSlots <= 0 ? 0.0 : (remainingSlots / totalSlots).clamp(0.0, 1.0);
+
+  double get claimedFraction =>
+      totalSlots <= 0 ? 1.0 : (claimedCount / totalSlots).clamp(0.0, 1.0);
+
+  String get displayDuration {
+    if (durationLabel.trim().isNotEmpty) return durationLabel;
+    const labels = {
+      'minutes': 'Dakika',
+      'hours': 'Saa',
+      'days': 'Siku',
+      'weeks': 'Wiki',
+    };
+    return '${labels[durationUnit] ?? 'Saa'} $durationAmount';
+  }
+
+  factory FreeOffer.fromJson(Map<String, dynamic> json) {
+    final total = (json['totalSlots'] as num?)?.toInt() ?? 0;
+    final claimed = (json['claimedCount'] as num?)?.toInt() ?? 0;
+    final remaining = (json['remainingSlots'] as num?)?.toInt() ??
+        (total - claimed).clamp(0, total);
+    final expiresAt = DateTime.tryParse(json['expiresAt'] as String? ?? '') ??
+        DateTime.now();
+    final serverNowRaw = json['serverNow'] as String?;
+    final serverNow = serverNowRaw != null ? DateTime.tryParse(serverNowRaw) : null;
+    final offset = serverNow != null ? serverNow.difference(DateTime.now()) : Duration.zero;
+
+    return FreeOffer(
+      id: json['id'] as String? ?? '',
+      title: json['title'] as String? ?? '',
+      description: json['description'] as String? ?? '',
+      totalSlots: total,
+      claimedCount: claimed,
+      remainingSlots: remaining,
+      durationAmount: (json['durationAmount'] as num?)?.toInt() ?? 24,
+      durationUnit: json['durationUnit'] as String? ?? 'hours',
+      durationLabel: json['durationLabel'] as String? ?? '',
+      expiresAt: expiresAt,
+      active: json['active'] as bool? ?? true,
+      claimedByMe: json['claimedByMe'] as bool? ?? false,
+      clockOffset: offset,
+    );
+  }
+
+  FreeOffer copyWith({
+    int? claimedCount,
+    int? remainingSlots,
+    bool? claimedByMe,
+  }) {
+    return FreeOffer(
+      id: id,
+      title: title,
+      description: description,
+      totalSlots: totalSlots,
+      claimedCount: claimedCount ?? this.claimedCount,
+      remainingSlots: remainingSlots ?? this.remainingSlots,
+      durationAmount: durationAmount,
+      durationUnit: durationUnit,
+      durationLabel: durationLabel,
+      expiresAt: expiresAt,
+      active: active,
+      claimedByMe: claimedByMe ?? this.claimedByMe,
+      clockOffset: clockOffset,
+    );
+  }
+}
+
+class OfferClaimResult {
+  final bool success;
+  final String message;
+  final DateTime? grantedUntil;
+  final FreeOffer? offer;
+
+  const OfferClaimResult({
+    required this.success,
+    required this.message,
+    this.grantedUntil,
+    this.offer,
+  });
+}
+
 class ScheduleItem {
   final String time;
   final String ampm;

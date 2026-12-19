@@ -139,6 +139,45 @@ function serializeSubscription(row) {
   };
 }
 
+const OFFER_UNIT_LABEL_SW = {
+  minutes: 'Dakika',
+  hours: 'Saa',
+  days: 'Siku',
+  weeks: 'Wiki',
+};
+
+function formatOfferDuration(amount, unit) {
+  const n = Math.max(1, Number(amount) || 1);
+  const label = OFFER_UNIT_LABEL_SW[unit] || 'Saa';
+  return `${label} ${n}`;
+}
+
+function serializeOffer(row, claimedByMe = false) {
+  const totalSlots = Math.max(0, Number(row.totalSlots) || 0);
+  const claimedCount = Math.max(0, Number(row.claimedCount) || 0);
+  const remainingSlots = Math.max(0, totalSlots - claimedCount);
+  const expiresAtDate = row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt);
+  const now = Date.now();
+  const remainingSeconds = Math.max(0, Math.floor((expiresAtDate.getTime() - now) / 1000));
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description || '',
+    totalSlots,
+    claimedCount,
+    remainingSlots,
+    durationAmount: Number(row.durationAmount) || 24,
+    durationUnit: row.durationUnit || 'hours',
+    durationLabel: formatOfferDuration(row.durationAmount, row.durationUnit),
+    expiresAt: expiresAtDate.toISOString(),
+    remainingSeconds,
+    active: Boolean(row.active),
+    claimedByMe: Boolean(claimedByMe),
+    serverNow: new Date(now).toISOString(),
+    createdAt: row.createdAt ? row.createdAt.toISOString() : new Date(now).toISOString(),
+  };
+}
+
 module.exports = {
   gradientOf,
   gradientFieldsFromBody,
@@ -150,6 +189,8 @@ module.exports = {
   serializeSubscription,
   serializeNotificationLog,
   serializeSettings,
+  serializeOffer,
+  formatOfferDuration,
   hasPremiumAccess,
   DEFAULT_PLAY_STORE_URL,
 };

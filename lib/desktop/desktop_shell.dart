@@ -7,12 +7,17 @@ import 'package:provider/provider.dart';
 import '../models/models.dart';
 import '../player/playback_proxy_stub.dart'
     if (dart.library.io) '../player/playback_proxy.dart';
+import '../screens/radio_screen.dart';
+import '../screens/ratiba_screen.dart';
 import '../services/native_android_player.dart';
+import '../services/radio_player_service.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/account_status_bar.dart';
 import '../widgets/app_backdrop.dart';
 import '../widgets/channel_art.dart';
+import '../widgets/offer_popup_host.dart';
+import '../widgets/radio_mini_player.dart';
 import '../widgets/reminder_tap_host.dart';
 import 'desktop_payment.dart';
 import 'desktop_player.dart';
@@ -110,6 +115,7 @@ class _DesktopShellState extends State<DesktopShell> {
       if (context.read<AppState>().channelLocked(channel)) return;
     }
     if (!mounted) return;
+    context.read<RadioPlayerService>().pauseForVideo();
     NativeAndroidPlayer.preconnect(channel.url);
     preconnectLocalPlayback(channel.url);
     context.read<AppState>().play(PlaybackSource.fromChannel(channel));
@@ -168,6 +174,7 @@ class _DesktopShellState extends State<DesktopShell> {
           child: Column(
             children: [
               const ReminderTapHost(),
+              const OfferPopupHost(),
               if (!_fullscreen) const AccountStatusBar(),
               Expanded(
                 child: AnimatedSwitcher(
@@ -215,6 +222,7 @@ class _HomeBrowse extends StatefulWidget {
 class _HomeBrowseState extends State<_HomeBrowse> {
   final _searchCtrl = TextEditingController();
   String _category = 'zote';
+  int _tab = 0; // 0 = Chaneli, 1 = Ratiba, 2 = Redio
 
   @override
   void dispose() {
@@ -238,51 +246,82 @@ class _HomeBrowseState extends State<_HomeBrowse> {
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
     final channels = _visible(state.channels);
+    final hasRadio = context.select<RadioPlayerService, bool>(
+      (s) => s.currentStation != null,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _HomeBar(
           greeting: widget.greeting,
           subscribed: state.subscribed,
+          activeTab: _tab,
+          onSelectTab: (v) => setState(() => _tab = v),
           searchCtrl: _searchCtrl,
           onSearch: () => setState(() {}),
           onPay: _pay,
           onRefresh: () => state.refreshContent(),
         ),
-        const SizedBox(height: 8),
-        _CategoryStrip(
-          selected: _category,
-          onSelect: (value) => setState(() => _category = value),
-        ),
-        const SizedBox(height: 8),
+        if (_tab == 0) ...[
+          const SizedBox(height: 8),
+          _CategoryStrip(
+            selected: _category,
+            onSelect: (value) => setState(() => _category = value),
+          ),
+          const SizedBox(height: 8),
+        ],
         Expanded(
-          child: desktopCatalogWaiting(state)
-              ? const DesktopChannelGridShimmer()
-              : channels.isEmpty
-                  ? _EmptyChannels(
-                      message: 'Hakuna chaneli',
-                      onRefresh: () => state.refreshContent(),
-                    )
-                  : GridView.builder(
-                  padding: const EdgeInsets.fromLTRB(28, 12, 28, 28),
-                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 225,
-                    mainAxisExtent: 258,
-                    crossAxisSpacing: 16,
-                    mainAxisSpacing: 16,
-                  ),
-                  itemCount: channels.length,
-                  itemBuilder: (_, index) {
-                    final channel = channels[index];
-                    final locked = state.channelLocked(channel);
-                    return _ChannelCard(
-                      channel: channel,
-                      locked: locked,
-                      autofocus: index == 0,
-                      onTap: () => widget.onOpen(channel),
-                    );
-                  },
+          child: Stack(
+            children: [
+              IndexedStack(
+                index: _tab,
+                children: [
+                  desktopCatalogWaiting(state)
+                      ? const DesktopChannelGridShimmer()
+                      : channels.isEmpty
+                          ? _EmptyChannels(
+                              message: 'Hakuna chaneli',
+                              onRefresh: () => state.refreshContent(),
+                            )
+                          : GridView.builder(
+                              padding: EdgeInsets.fromLTRB(
+                                28,
+                                12,
+                                28,
+                                hasRadio ? 92 : 28,
+                              ),
+                              gridDelegate:
+                                  const SliverGridDelegateWithMaxCrossAxisExtent(
+                                maxCrossAxisExtent: 225,
+                                mainAxisExtent: 258,
+                                crossAxisSpacing: 16,
+                                mainAxisSpacing: 16,
+                              ),
+                              itemCount: channels.length,
+                              itemBuilder: (_, index) {
+                                final channel = channels[index];
+                                final locked = state.channelLocked(channel);
+                                return _ChannelCard(
+                                  channel: channel,
+                                  locked: locked,
+                                  autofocus: index == 0,
+                                  onTap: () => widget.onOpen(channel),
+                                );
+                              },
+                            ),
+                  const RatibaScreen(embeddedDesktop: true),
+                  const RadioScreen(showInlineMiniPlayer: false),
+                ],
+              ),
+              if (hasRadio)
+                const Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 14,
+                  child: RadioMiniPlayer(),
                 ),
+            ],
+          ),
         ),
       ],
     );
@@ -292,6 +331,8 @@ class _HomeBrowseState extends State<_HomeBrowse> {
 class _HomeBar extends StatelessWidget {
   final String greeting;
   final bool subscribed;
+  final int activeTab;
+  final ValueChanged<int> onSelectTab;
   final TextEditingController searchCtrl;
   final VoidCallback onSearch;
   final VoidCallback onPay;
@@ -300,6 +341,8 @@ class _HomeBar extends StatelessWidget {
   const _HomeBar({
     required this.greeting,
     required this.subscribed,
+    required this.activeTab,
+    required this.onSelectTab,
     required this.searchCtrl,
     required this.onSearch,
     required this.onPay,
@@ -308,6 +351,11 @@ class _HomeBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const navTabs = <(int, IconData, String)>[
+      (0, Icons.live_tv_rounded, 'Chaneli'),
+      (1, Icons.sports_soccer_rounded, 'Ratiba'),
+      (2, Icons.radio_rounded, 'Redio'),
+    ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(28, 22, 28, 8),
       child: Row(
@@ -318,24 +366,74 @@ class _HomeBar extends StatelessWidget {
                 width: 46, height: 46, fit: BoxFit.cover),
           ),
           const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Leotena', style: AppTheme.heading(22)),
-                const SizedBox(height: 2),
-                Text(greeting,
-                    style: AppTheme.body(13, color: AppColors.textSecondary)),
-              ],
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Leotena', style: AppTheme.heading(22)),
+              const SizedBox(height: 2),
+              Text(greeting,
+                  style: AppTheme.body(13, color: AppColors.textSecondary)),
+            ],
+          ),
+          const SizedBox(width: 24),
+          Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFD6E8F6)),
+              boxShadow: AppColors.shadow(blur: 14, y: 6, opacity: 0.08),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: navTabs.map((t) {
+                final on = activeTab == t.$1;
+                return _Pressable(
+                  onTap: () => onSelectTab(t.$1),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: on ? AppColors.navy : Colors.transparent,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          t.$2,
+                          size: 16,
+                          color: on ? AppColors.green : AppColors.textSecondary,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          t.$3,
+                          style: AppTheme.body(
+                            13,
+                            color: on ? Colors.white : AppColors.textPrimary,
+                            weight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
             ),
           ),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 280),
-              child: _SearchField(controller: searchCtrl, onChanged: onSearch),
+          const Spacer(),
+          if (activeTab == 0) ...[
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 260),
+                child: _SearchField(controller: searchCtrl, onChanged: onSearch),
+              ),
             ),
-          ),
-          const SizedBox(width: 12),
+            const SizedBox(width: 12),
+          ],
           _IconTool(
               tooltip: 'Refresh',
               icon: Icons.refresh_rounded,

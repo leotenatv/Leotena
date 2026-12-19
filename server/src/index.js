@@ -26,6 +26,7 @@ app.use(require('./routes/channels.routes'));
 app.use(require('./routes/schedule.routes'));
 app.use(require('./routes/carousel.routes'));
 app.use(require('./routes/pricing.routes'));
+app.use(require('./routes/offers.routes'));
 app.use(require('./routes/devices.routes'));
 app.use(require('./routes/subscriptions.routes'));
 app.use(require('./routes/notifications.routes'));

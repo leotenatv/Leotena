@@ -14,7 +14,13 @@ import '../theme/responsive.dart';
 class AccountStatusBar extends StatefulWidget {
   /// Phones show the device id on the Mtumiaji tab instead.
   final bool showIdentity;
-  const AccountStatusBar({super.key, this.showIdentity = true});
+  /// Phones hide the top MUDA ULIOSALIA countdown card (shown on Mtumiaji tab).
+  final bool showClock;
+  const AccountStatusBar({
+    super.key,
+    this.showIdentity = true,
+    this.showClock = true,
+  });
 
   @override
   State<AccountStatusBar> createState() => _AccountStatusBarState();
@@ -72,7 +78,7 @@ class _AccountStatusBarState extends State<AccountStatusBar> {
     final ending = state.subscriptionEndingSoon;
     // The banner already carries the button. Phones keep the bar compact and offer
     // the plain button on the Mtumiaji tab instead.
-    final clock = subscribed
+    final clock = (subscribed && widget.showClock)
         ? _RemainingClock(
             remaining: state.remaining,
             stretch: !wide,

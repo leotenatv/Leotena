@@ -144,6 +144,7 @@ model Device {
   updatedAt    DateTime   @updatedAt
 
   subscriptions SubscriptionRecord[]
+  offerClaims   OfferClaim[]
 }
 
 model SubscriptionRecord {
@@ -188,4 +189,42 @@ model NotificationLog {
   successCount   Int      @default(0)
   failureCount   Int      @default(0)
   createdAt      DateTime @default(now())
+}
+
+/// Limited-slot free-access offers created by admin (e.g. 400 free slots).
+/// Users see a claim popup modal on app open with live remaining count & expiry timer.
+model Offer {
+  id             String       @id @default(cuid())
+  title          String
+  description    String       @default("")
+  totalSlots     Int
+  claimedCount   Int          @default(0)
+  /// Duration of free Premium access granted upon claiming.
+  durationAmount Int          @default(24)
+  /// minutes | hours | days | weeks
+  durationUnit   String       @default("hours")
+  expiresAt      DateTime
+  active         Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  claims         OfferClaim[]
+
+  @@index([active, expiresAt])
+}
+
+/// Per-device claim record — unique(offerId, deviceId) prevents double claiming.
+model OfferClaim {
+  id             String   @id @default(cuid())
+  offerId        String
+  offer          Offer    @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  deviceRecordId String
+  device         Device   @relation(fields: [deviceRecordId], references: [id], onDelete: Cascade)
+  deviceId       String
+  userName       String   @default("")
+  grantedUntil   DateTime
+  createdAt      DateTime @default(now())
+
+  @@unique([offerId, deviceId])
+  @@index([deviceId])
 }

@@ -17,6 +17,7 @@ class AdminState extends ChangeNotifier {
   bool settingsReady = false;
 
   List<PricingPlan> _pricingPlans = [];
+  List<AdminOffer> _offers = [];
   List<AdminChannel> _channels = [];
   List<AdminScheduleItem> _schedule = [];
   List<AdminCarouselSlide> _slides = [];
@@ -32,6 +33,7 @@ class AdminState extends ChangeNotifier {
   bool loadingSchedule = false;
   bool loadingSlides = false;
   bool loadingPlans = false;
+  bool loadingOffers = false;
   bool loadingUsers = false;
   bool loadingSubscriptions = false;
   bool loadingNotifications = false;
@@ -40,6 +42,7 @@ class AdminState extends ChangeNotifier {
   String? scheduleError;
   String? slidesError;
   String? plansError;
+  String? offersError;
   String? usersError;
   String? subscriptionsError;
   String? notificationsError;
@@ -53,6 +56,7 @@ class AdminState extends ChangeNotifier {
   String get supportWhatsApp => _settings.supportWhatsApp;
   AdminSettings get settings => _settings;
   List<PricingPlan> get pricingPlans => List.unmodifiable(_pricingPlans);
+  List<AdminOffer> get offers => List.unmodifiable(_offers);
   List<AdminChannel> get channels => List.unmodifiable(_channels);
   List<AdminScheduleItem> get schedule => List.unmodifiable(_schedule);
   List<AppUser> get users => List.unmodifiable(_users);
@@ -157,6 +161,7 @@ class AdminState extends ChangeNotifier {
     _loggedIn = false;
     _section = 'dashboard';
     _pricingPlans = [];
+    _offers = [];
     _channels = [];
     _schedule = [];
     _slides = [];
@@ -175,6 +180,7 @@ class AdminState extends ChangeNotifier {
       _loadSchedule(),
       _loadSlides(),
       _loadPlans(),
+      _loadOffers(),
       _loadUsers(),
       _loadSubscriptions(),
       _loadNotifications(),
@@ -188,6 +194,7 @@ class AdminState extends ChangeNotifier {
   Future<void> refreshSchedule() => _loadSchedule();
   Future<void> refreshSlides() => _loadSlides();
   Future<void> refreshPlans() => _loadPlans();
+  Future<void> refreshOffers() => _loadOffers();
   Future<void> refreshSubscriptions() => _loadSubscriptions();
   Future<void> refreshNotifications() => _loadNotifications();
   Future<void> refreshSettings() => _loadSettings();
@@ -257,6 +264,56 @@ class AdminState extends ChangeNotifier {
       loadingPlans = false;
       notifyListeners();
     }
+  }
+
+  Future<void> _loadOffers() async {
+    loadingOffers = true;
+    notifyListeners();
+    try {
+      _offers = await _repo.getOffers();
+      offersError = null;
+    } on ApiException catch (e) {
+      offersError = e.message;
+    } finally {
+      loadingOffers = false;
+      notifyListeners();
+    }
+  }
+
+  AdminOffer newOfferDraft() => AdminOffer(
+        id: '',
+        title: '',
+        description: 'Dai ofa hii sasa utazame chaneli zote za Premium BURE!',
+        totalSlots: 400,
+        durationAmount: 24,
+        durationUnit: 'hours',
+        durationLabel: 'Saa 24',
+        expiresAt: DateTime.now().add(const Duration(hours: 24)),
+        active: true,
+      );
+
+  Future<void> addOffer(AdminOffer o) async {
+    final created = await _repo.createOffer(o);
+    _offers = [created, ..._offers];
+    notifyListeners();
+  }
+
+  Future<void> updateOffer(AdminOffer o) async {
+    final updated = await _repo.updateOffer(o);
+    _offers = [for (final item in _offers) item.id == updated.id ? updated : item];
+    notifyListeners();
+  }
+
+  Future<void> toggleOfferActive(String id) async {
+    final updated = await _repo.toggleOfferActive(id);
+    _offers = [for (final item in _offers) item.id == updated.id ? updated : item];
+    notifyListeners();
+  }
+
+  Future<void> deleteOffer(String id) async {
+    await _repo.deleteOffer(id);
+    _offers = _offers.where((o) => o.id != id).toList();
+    notifyListeners();
   }
 
   Future<void> _loadUsers() async {

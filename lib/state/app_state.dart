@@ -62,6 +62,8 @@ class AppState extends ChangeNotifier {
   List<Channel> _channels = [];
   List<ScheduleItem> _schedule = [];
   List<CarouselBanner> _banners = [];
+  List<FreeOffer> _offers = [];
+  final Set<String> _promptedOfferIds = {};
   bool loadingContent = true;
   String? contentError;
 
@@ -106,6 +108,19 @@ class AppState extends ChangeNotifier {
   List<Channel> get channels => List.unmodifiable(_channels);
   List<ScheduleItem> get schedule => List.unmodifiable(_schedule);
   List<CarouselBanner> get banners => List.unmodifiable(_banners);
+  List<FreeOffer> get activeOffers => List.unmodifiable(_offers);
+
+  /// Active offers this device can still claim right now.
+  List<FreeOffer> get claimableOffers =>
+      _offers.where((o) => o.canClaim).toList(growable: false);
+
+  /// Claimable offers that have not yet popped up during this app session.
+  List<FreeOffer> get unpromptedClaimableOffers =>
+      _offers.where((o) => o.canClaim && !_promptedOfferIds.contains(o.id)).toList(growable: false);
+
+  void markOffersPrompted(Iterable<String> offerIds) {
+    _promptedOfferIds.addAll(offerIds);
+  }
 
   // ---- Curated home-screen rows from admin-saved API data ----
   List<Channel> get freeChannels =>
@@ -201,7 +216,69 @@ class AppState extends ChangeNotifier {
     _schedule = results[2] as List<ScheduleItem>;
     final pkgs = results[3] as List<SubscriptionPackage>;
     if (pkgs.isNotEmpty) _packages = pkgs;
+    await _loadOffersQuietly();
     contentError = null;
+  }
+
+  Future<void> _loadOffersQuietly() async {
+    try {
+      _offers = await _repo.fetchActiveOffers(deviceId: _deviceId);
+    } catch (_) {
+      // Keep last known offers on transient blips or if older server lacks /offers/active.
+    }
+  }
+
+  Future<void> refreshOffers() async {
+    await _loadOffersQuietly();
+    notifyListeners();
+  }
+
+  /// Claims a limited-slot free offer on the backend and immediately unlocks
+  /// Premium access for this device.
+  Future<OfferClaimResult> claimOffer(FreeOffer offer) async {
+    final id = _deviceId;
+    if (id == null || id.isEmpty) {
+      return const OfferClaimResult(
+        success: false,
+        message: 'Kitambulisho cha kifaa bado kinaandaliwa. Jaribu tena.',
+      );
+    }
+    try {
+      final res = await _repo.claimOffer(offer.id, deviceId: id, userName: _userName);
+      final deviceJson = res['device'] as Map<String, dynamic>?;
+      if (deviceJson != null) {
+        _applyDeviceStatus(deviceJson);
+      }
+      final offerJson = res['offer'] as Map<String, dynamic>?;
+      final updatedOffer = offerJson != null
+          ? FreeOffer.fromJson(offerJson)
+          : offer.copyWith(
+              claimedCount: offer.claimedCount + 1,
+              remainingSlots: (offer.remainingSlots - 1).clamp(0, offer.totalSlots),
+              claimedByMe: true,
+            );
+      _offers = [
+        for (final item in _offers) item.id == updatedOffer.id ? updatedOffer : item,
+      ];
+      _promptedOfferIds.add(updatedOffer.id);
+      notifyListeners();
+      final grantedRaw = res['grantedUntil'] as String?;
+      final grantedUntil = grantedRaw != null ? DateTime.tryParse(grantedRaw) : _subEnd;
+      return OfferClaimResult(
+        success: true,
+        message: 'Umepata ${updatedOffer.displayDuration} za kutazama chaneli zote BURE!',
+        grantedUntil: grantedUntil,
+        offer: updatedOffer,
+      );
+    } on ApiException catch (e) {
+      unawaited(refreshOffers());
+      return OfferClaimResult(success: false, message: e.message);
+    } catch (_) {
+      return const OfferClaimResult(
+        success: false,
+        message: 'Imeshindwa kuchukua ofa. Angalia mtandao kisha jaribu tena.',
+      );
+    }
   }
 
   Future<void> _loadPackageInfo() async {
@@ -242,6 +319,8 @@ class AppState extends ChangeNotifier {
     try {
       final res = await _repo.registerDevice(id, name: _userName, phone: _phoneNumber);
       _applyDeviceStatus(res);
+      await _loadOffersQuietly();
+      notifyListeners();
     } catch (_) {
       // Offline/first-run failure is non-fatal — stays on local FREE state.
       // Skip FCM upload: PUT /devices/:id/fcm-token 404s if register never landed.

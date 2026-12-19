@@ -144,6 +144,29 @@ class AdminApiRepository {
 
   Future<void> deletePlan(String id) => client.delete('/admin/pricing/$id');
 
+  // ── Offers (Ofa) ─────────────────────────────────────────
+  Future<List<AdminOffer>> getOffers() async {
+    final res = await client.get('/admin/offers') as List<dynamic>;
+    return res.map((e) => AdminOffer.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<AdminOffer> createOffer(AdminOffer o) async {
+    final res = await client.post('/admin/offers', body: o.toJson());
+    return AdminOffer.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<AdminOffer> updateOffer(AdminOffer o) async {
+    final res = await client.put('/admin/offers/${o.id}', body: o.toJson());
+    return AdminOffer.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<AdminOffer> toggleOfferActive(String id) async {
+    final res = await client.patch('/admin/offers/$id/active');
+    return AdminOffer.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<void> deleteOffer(String id) => client.delete('/admin/offers/$id');
+
   // ── Devices (Watumiaji) ──────────────────────────────────
   Future<List<AppUser>> getDevices() async {
     final res = await client.get('/admin/devices') as List<dynamic>;
